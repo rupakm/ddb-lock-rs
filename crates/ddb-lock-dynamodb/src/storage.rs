@@ -5,6 +5,19 @@
 //! and calls `handle.block_on(...)` on each storage operation. Callers must
 //! supply a runtime handle — we don't create one internally so that binaries
 //! using the adapter can share a single runtime across components.
+//!
+//! # Important contracts
+//!
+//! 1. **Table must be lock-client-exclusive.** `update_if` issues `PutItem`
+//!    with a conditional expression, which overwrites the entire item. If any
+//!    other code writes non-lock attributes into the same row, those
+//!    attributes are lost on every lease renewal.
+//!
+//! 2. **Do not call `LockStorage` methods from within a tokio task running on
+//!    the same runtime** that was passed to `new()`. `block_on` nested inside
+//!    its own runtime panics with `"Cannot start a runtime from within a
+//!    runtime"`. From an async context, wrap calls in `tokio::task::
+//!    spawn_blocking` or use a dedicated runtime for the lock client.
 
 use crate::{attrs, conditions};
 use aws_sdk_dynamodb::error::{ProvideErrorMetadata, SdkError};
