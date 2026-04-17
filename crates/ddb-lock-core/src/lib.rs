@@ -2,9 +2,11 @@
 //! `LockStorage` backend and a `Clock`. No threads or I/O live in this crate.
 
 pub mod clock;
+pub mod options;
 pub mod storage;
 pub mod types;
 
 pub use clock::Clock;
+pub use options::{AcquireOptions, HeartbeatOptions, ReleaseOptions};
 pub use storage::{LockStorage, StorageError};
 pub use types::{LockItem, LockKey, OwnerName, Rvn, StoredLock};
