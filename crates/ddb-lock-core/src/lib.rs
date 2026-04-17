@@ -8,6 +8,9 @@ pub mod protocol;
 pub mod storage;
 pub mod types;
 
+#[cfg(feature = "trace")]
+pub mod trace;
+
 pub use clock::Clock;
 pub use errors::{AcquireError, HeartbeatError, ReleaseError};
 pub use options::{AcquireOptions, HeartbeatOptions, ReleaseOptions};

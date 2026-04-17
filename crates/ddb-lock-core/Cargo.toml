@@ -7,13 +7,14 @@ license.workspace = true
 
 [features]
 default = []
-trace = []
+trace = ["dep:parking_lot"]
 
 [dependencies]
 uuid.workspace = true
 thiserror.workspace = true
 bytes.workspace = true
 tracing.workspace = true
+parking_lot = { workspace = true, optional = true }
 
 [dev-dependencies]
 ddb-lock-memory = { path = "../ddb-lock-memory" }
