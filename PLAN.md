@@ -81,6 +81,105 @@ These superseded the code shown in task bodies below. Task descriptions still re
 
 7. **`lib.rs` grows module-by-module, not all-at-once.** The plan originally declared `pub mod clock; pub mod errors; ... pub mod trace;` in A0's `lib.rs`, which forced every A1–A11 task to do a "temporarily comment out the missing modules, run tests, restore" dance. Commit `8cbfd27` trimmed `lib.rs` to only declare existing modules; each subsequent task adds its own `pub mod X;` line.
 
+## Differences from the Java implementation
+
+The Rust port is semantically compatible with `amazon-dynamodb-lock-client` on the wire (same attribute names, same conditional-write idiom, same fencing-token RVN protocol). But several observable behaviors differ — some because the post-audit fixes hardened a latent Java issue, some by choice. This section enumerates them so a reader coming from the Java client knows what to expect.
+
+### 1. Heartbeat-failure semantics (`hold_lock_on_service_unavailable=false`)
+
+This was the review's Critical finding F1. Java's behavior turns out to have the same underlying issue, in a more severe form — we ended up stricter than Java, deliberately.
+
+**Java** (`amazon-dynamodb-lock-client/AmazonDynamoDBLockClient.java`, `sendHeartbeat` ~L1225 and `run` ~L1243):
+
+```java
+// In sendHeartbeat:
+catch (AwsServiceException awsServiceException) {
+    if (holdLockOnServiceUnavailable
+            && awsServiceException.awsErrorDetails().sdkHttpResponse().statusCode() == HttpStatusCode.SERVICE_UNAVAILABLE) {
+        logger.info("DynamoDB Service Unavailable. Holding the lock.");
+        lockItem.updateLookUpTime(LockClientUtils.INSTANCE.millisecondTime());
+    } else {
+        throw awsServiceException;
+    }
+}
+
+// In run() (background heartbeat thread):
+catch (RuntimeException x) {
+    logger.warn("Exception sending heartbeat for " + lockEntry, x);
+}
+```
+
+When `holdLockOnServiceUnavailable=false` and DynamoDB returns 503: `sendHeartbeat` throws; the background thread catches and logs but **does not remove the lock from its local `locks` map**. Java has no local-lease-expiry fast-check, so the only path that removes from `locks` is a subsequent `ConditionalCheckFailedException` — which requires the backend to recover AND another client to steal first. If either doesn't happen, Java's local state claims ownership indefinitely while another client may hold the real lease.
+
+**Three-way comparison:**
+
+| Impl | `hold=false`, persistent 503 |
+|------|------------------------------|
+| **Java** | Local map keeps the lock forever until a later CCF arrives. No self-eviction path. |
+| **Rust, pre-F1-fix** (commits A13–`74e783a`) | Map keeps the lock until the next heartbeat attempt after `lease_duration` of continuous failures, at which point `LockItem::is_expired` fast-check triggers `LeaseExpired` and the thread evicts. Self-heals in one lease period. Flag value didn't actually distinguish `true` from `false`. |
+| **Rust, post-F1-fix** (commit `c69c077`) | Map evicts on the first `Unavailable` when `hold=false`. Most conservative. |
+
+**Why strict?** The user who sets `hold_lock_on_service_unavailable=false` is asking for safety over liveness — "if I can't confirm I own the lock, don't assume I do." Java's behavior quietly violates that request; the pre-fix Rust honored it only after a full lease period elapsed. Our post-fix behavior honors it immediately. The tradeoff: transient 503s (retriable in seconds) now revoke the lock rather than letting the client ride out the outage. Workloads that prefer liveness should set `hold_lock_on_service_unavailable=true`.
+
+A midpoint closer to Java-intent — refreshing `acquired_at` only when `hold=true`, letting `is_expired` eventually evict for `hold=false` — is documented as a possible future relaxation but not implemented.
+
+### 2. Heartbeat fast-path on local lease expiry
+
+Java's `sendHeartbeat` has no local-lease-expiry check; it always dispatches to DynamoDB. Rust's `protocol::heartbeat` guards with `lock.is_expired(now)` before touching storage and returns `HeartbeatError::LeaseExpired` if the local lease is already stale. This avoids a wasted network round-trip on an already-lost lock and provides a second eviction path (see the table above).
+
+### 3. Heartbeat rejects a soft-released lock (review finding E1)
+
+Java's `sendHeartbeat` on a soft-released `LockItem` would succeed (same RVN/owner match DynamoDB's conditional write) and resurrect `is_released=false`. Our Rust `protocol::heartbeat` (commit `360f11b`) explicitly rejects with `HeartbeatError::OwnershipLost` when `lock.stored.is_released`, preventing this resurrection. The client API prevented this in practice on both sides (released locks aren't tracked), but direct-core users on Rust are protected; Java's equivalent path is exposed.
+
+### 4. Ownership / handle lifetime
+
+Java: `LockItem` is a plain Java object; garbage-collected; safe to share across threads via the GC. `LockItem.close()` releases.
+
+Rust: `LockClient::new` returns `Arc<Self>`. `OwnedLock` holds an `Arc<LockClient>` clone so the client cannot be dropped while locks are outstanding. `Drop` on `OwnedLock` does best-effort release; `Drop` on the last `Arc<LockClient>` cleans up held locks and shuts down background threads. Zero `unsafe`. No reference cycles by construction — except one trap: user callbacks in `OwnedLock::on_danger` that capture a strong `Arc<LockClient>` WILL create a cycle. Documented in `on_danger`'s rustdoc (commit `e28b1a3`).
+
+### 5. `OwnedLock::Drop` honors `delete_on_release` (review finding F3)
+
+Java's `LockItem.close()` honors the acquire-time `deleteLockItemOnClose` flag. Our initial Rust port hardcoded `delete=true` in `OwnedLock::Drop`, silently ignoring the user's `AcquireOptions::delete_on_release`. Fixed in `00ab749` — `OwnedLock` now stores the flag from acquire time and Drop uses it. Now matches Java's intent.
+
+### 6. `close()` with outstanding `OwnedLock`s
+
+Java's `close()` on the client is synchronous and iterates the `locks` map, releasing each. Outstanding `LockItem` handles in user code become stale; their subsequent `LockItem.sendHeartbeat()` calls throw.
+
+Rust: because `OwnedLock` holds an `Arc<LockClient>`, calling `client.close()` while `OwnedLock`s exist does NOT drop the client — it just revokes all held locks. Outstanding `OwnedLock`s silently become no-ops on their next `heartbeat` or `release` (via the lenient-release path from F3's refcount design). Documented in `close()`'s rustdoc (commit `029dbf3`). Behavioral parity with Java except for the "stays alive via Arc" detail.
+
+### 7. `LockClient::release` is lenient (review-era choice)
+
+Java's `releaseLock` on a lock the client doesn't hold (not in `locks` map) returns `false` quietly. Rust originally returned `Err(ReleaseError::OwnershipLost)`, but A14's refcount work changed it to `Ok(true)` — the `OwnedLock::Drop` path should never panic/error even under double-drop / close-then-drop races. Matches Java's quiet-return spirit but with different typing. Documented in plan §"Design deltas" #5.
+
+### 8. `SessionMonitor` callback attachment
+
+Java: `SessionMonitor` is passed as part of `AcquireLockOptions`, cloned into the acquired `LockItem`.
+
+Rust: the callback attaches AFTER acquire via `OwnedLock::on_danger(safe_time, cb)`. Rationale: `FnOnce` can't be `Clone`'d and therefore can't live in a `Clone`-able `AcquireOptions`. Post-acquire attachment is cleaner. Documented in plan §"Design deltas" #6.
+
+### 9. Default polling interval
+
+Java defaults: lease 20 s, heartbeat period 5 s, refresh/acquire-poll 5 s.
+
+Rust defaults: lease 20 s, heartbeat period 5 s, refresh period **1 s**. Deliberate: the 1 s default makes unit-test turnaround faster and most modern DynamoDB workloads tolerate the slightly higher poll rate. Users contending against production-sized tables can override.
+
+### 10. DynamoDB adapter uses PutItem, not UpdateItem
+
+Java's `sendHeartbeat` issues an `UpdateItem` with per-attribute SET expressions.
+
+Rust's `DynamoDbStorage::update_if` issues `PutItem` with a whole-item overwrite guarded by `attribute_exists(#pk) AND #rvn = :rvn AND #owner = :owner`. Simpler — `StoredLock` IS the item — but requires the table to be lock-client-exclusive (no non-lock attributes on the row would survive). Documented in `DynamoDbStorage` rustdoc (commit `ea39ccf`).
+
+### 11. Sync-only core
+
+Java's client is threaded but the API is synchronous (blocking calls). Rust mirrors this: `ddb-lock-core` has no `async fn`. The DynamoDB adapter wraps the async AWS SDK via `tokio::runtime::Handle::block_on`. Callers supply the runtime; this avoids forcing a runtime flavor on the user. Consequence: calling `LockStorage` methods from inside a task on the SAME runtime panics (nested `block_on`). Async users must `spawn_blocking` or use a dedicated runtime. Documented in `DynamoDbStorage` rustdoc.
+
+### 12. Additional differences, minor
+
+- **`skip_blocking_wait` can't detect stale leases** (scenario 17 of the deep review) — inherent to "single observation" semantics; documented on `AcquireOptions::skip_blocking_wait` in commit `fc0620d`.
+- **HeldLocks mutex held across storage I/O (F5)** — a performance concern not present in Java, which uses per-LockItem synchronization. Deferred as a post-v0.1 refactor; documented on `heartbeat_in_place`.
+- **No `CreateDynamoDBTableOptions` helper** — callers create the table themselves or use `DynamoDbClient::create_table` directly. Not in scope for v0.1.
+- **No paginated lock iteration** — Java exposes `getAllLocksFromDynamoDB`; Rust does not. Not in scope for v0.1.
+
 ## What's in the repo now
 
 ```
