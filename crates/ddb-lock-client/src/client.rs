@@ -264,6 +264,40 @@ impl<S: LockStorage + 'static, C: Clock + 'static> OwnedLock<S, C> {
     /// [`release`](Self::release), on drop of the owning `LockClient`, or
     /// via [`LockClient::close`].
     ///
+    /// # Arc cycle warning
+    ///
+    /// The callback is boxed into a registry owned by `LockClient`. **Do
+    /// not capture a strong `Arc<LockClient>` (or any `Arc` that
+    /// transitively holds the `LockClient`, including another `OwnedLock`)
+    /// in the callback** — doing so creates a reference cycle that
+    /// prevents `LockClient`'s Drop from ever running, which leaks the
+    /// background heartbeat thread.
+    ///
+    /// Safe patterns:
+    /// - Capture a `Weak<T>` to the state the callback needs and upgrade
+    ///   inside the callback.
+    /// - Capture cheaply-clonable leaf state (channels, atomics,
+    ///   `Arc<AtomicBool>`).
+    ///
+    /// Unsafe pattern (leaks):
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use ddb_lock_client::{LockClient, ClientOptions};
+    /// # use ddb_lock_core::{AcquireOptions, LockKey, OwnerName};
+    /// # use ddb_lock_memory::{MemStorage, MockClock};
+    /// # let client = LockClient::new(
+    /// #     MemStorage::new(), MockClock::new(),
+    /// #     ClientOptions::new(OwnerName::new("o")),
+    /// # );
+    /// # let lock = client.acquire(AcquireOptions::new(LockKey::new("k"))).unwrap();
+    /// let c = Arc::clone(&client);  // captures Arc<LockClient>
+    /// lock.on_danger(std::time::Duration::from_millis(50), move || {
+    ///     // This closure owns `c: Arc<LockClient>`.
+    ///     // The closure lives in client.session_monitors => cycle.
+    ///     let _ = c.get_lock(&LockKey::new("k"));
+    /// });
+    /// ```
+    ///
     /// # Panics
     /// Panics if `safe_time >= client.options().lease_duration`.
     pub fn on_danger(&self, safe_time: Duration, cb: impl FnOnce() + Send + 'static) {
