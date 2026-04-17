@@ -82,7 +82,15 @@ fn run<S, C>(
                 return;
             }
         }
-        // Heartbeat every held lock; drop any that are lost or expired.
+        // Heartbeat every held lock. Error-handling decision tree:
+        //   - OwnershipLost / LeaseExpired: ALWAYS drop the key from `held`
+        //     (and shut down its session monitor). Storage says we no longer
+        //     own the row; keeping it locally would be a lie.
+        //   - Storage::Unavailable: branch on `hold_lock_on_service_unavailable`.
+        //       * true  -> keep the lock locally, retry next tick (debug log).
+        //       * false -> drop the lock (warn log), so callers don't continue
+        //                  using a row whose liveness we can't confirm.
+        //   - any other error: warn and keep locally for the next tick.
         for key in held.keys() {
             match held.heartbeat_in_place(&key, &*storage, &*clock, &HeartbeatOptions::default()) {
                 Ok(()) => {
@@ -92,11 +100,28 @@ fn run<S, C>(
                 }
                 Err(HeartbeatError::OwnershipLost) | Err(HeartbeatError::LeaseExpired) => {
                     let _ = held.remove(&key);
+                    if let Some(m) = session_monitors.remove(&key) {
+                        m.shutdown();
+                    }
                 }
-                Err(HeartbeatError::Storage(StorageError::Unavailable(_)))
-                    if options.hold_lock_on_service_unavailable =>
-                {
-                    // Keep the lock locally; retry next tick.
+                Err(HeartbeatError::Storage(StorageError::Unavailable(reason))) => {
+                    if options.hold_lock_on_service_unavailable {
+                        tracing::debug!(
+                            ?key,
+                            %reason,
+                            "storage unavailable; keeping lock locally"
+                        );
+                    } else {
+                        tracing::warn!(
+                            ?key,
+                            %reason,
+                            "storage unavailable; dropping lock (set hold_lock_on_service_unavailable=true to retry)"
+                        );
+                        let _ = held.remove(&key);
+                        if let Some(m) = session_monitors.remove(&key) {
+                            m.shutdown();
+                        }
+                    }
                 }
                 Err(e) => {
                     tracing::warn!(?key, ?e, "heartbeat error");
