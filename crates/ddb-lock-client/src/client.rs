@@ -172,6 +172,12 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
     /// you need per-handle coordination, release each `OwnedLock` manually
     /// instead.
     pub fn close(self: Arc<Self>) {
+        // Shut down the heartbeat thread FIRST so it can't tick during
+        // cleanup (e.g. observe a half-released key and retry the storage
+        // call).
+        if let Some(h) = self.heartbeat_handle.lock().take() {
+            h.shutdown();
+        }
         // Release everything we hold. Forcibly drop each entry regardless of
         // refcount: `close` is a full shutdown, so reentrant refcounts on
         // still-live `OwnedLock`s are intentionally bypassed.
@@ -192,16 +198,18 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
         for m in self.session_monitors.drain_all() {
             m.shutdown();
         }
-        // Shutdown heartbeat thread if present.
-        if let Some(h) = self.heartbeat_handle.lock().take() {
-            h.shutdown();
-        }
         // Drop our Arc; if it was the last reference, the LockClient is freed here.
     }
 }
 
 impl<S: LockStorage + 'static, C: Clock + 'static> Drop for LockClient<S, C> {
     fn drop(&mut self) {
+        // Shut down the heartbeat thread FIRST so it can't tick during
+        // cleanup. Otherwise a tick could race the release loop below,
+        // observe a key we just removed, and log spurious errors.
+        if let Some(h) = self.heartbeat_handle.lock().take() {
+            h.shutdown();
+        }
         // Best-effort cleanup when the last Arc is released. Iterate keys,
         // then release each via the protocol directly (we can't call &self
         // methods that consume Arc<Self> here).
@@ -220,9 +228,6 @@ impl<S: LockStorage + 'static, C: Clock + 'static> Drop for LockClient<S, C> {
         }
         for m in self.session_monitors.drain_all() {
             m.shutdown();
-        }
-        if let Some(h) = self.heartbeat_handle.lock().take() {
-            h.shutdown();
         }
     }
 }
