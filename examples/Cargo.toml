@@ -1,0 +1,14 @@
+[package]
+name = "ddb-lock-examples"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "single_writer"
+path = "src/bin/single_writer.rs"
+
+[dependencies]
+ddb-lock-core = { path = "../crates/ddb-lock-core" }
+ddb-lock-client = { path = "../crates/ddb-lock-client" }
+ddb-lock-memory = { path = "../crates/ddb-lock-memory" }

@@ -5,6 +5,7 @@ members = [
     "crates/ddb-lock-memory",
     "crates/ddb-lock-client",
     "crates/ddb-lock-dynamodb",
+    "examples",
 ]
 
 [workspace.package]
