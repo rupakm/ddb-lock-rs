@@ -24,6 +24,15 @@ pub struct AcquireOptions {
     pub reentrant: bool,
     /// If true, `acquire` never sleeps: it returns `AcquireError::NotAvailable`
     /// immediately if the lock is currently held and non-stale.
+    ///
+    /// # Interaction with stale detection
+    ///
+    /// Stale-lease detection requires observing the same RVN across a
+    /// duration of `lease_duration`. With `skip_blocking_wait=true`,
+    /// `acquire` returns after a single observation and therefore cannot
+    /// detect stale leases. An abandoned lease will be reported as
+    /// `NotAvailable` until another client (without `skip_blocking_wait`)
+    /// steals it the slow way, or until the row is manually cleaned up.
     pub skip_blocking_wait: bool,
     /// Additional DynamoDB attributes merged into the item at acquire time.
     /// Pure pass-through for the DynamoDB adapter; ignored by other backends.

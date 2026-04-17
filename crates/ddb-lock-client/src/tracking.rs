@@ -80,6 +80,15 @@ impl HeldLocks {
 
     /// Heartbeat a held lock under the held-locks lock, so the tracked
     /// `LockItem` gets updated in place. Returns the protocol result.
+    ///
+    /// # Known performance gap
+    ///
+    /// This method holds the map mutex across the `protocol::heartbeat`
+    /// call — which under `DynamoDbStorage` is a network round-trip.
+    /// During that time, all other operations on this client's held-locks
+    /// map are blocked. This is safe but suboptimal for high-throughput
+    /// workloads against real DynamoDB. A per-key locking scheme is
+    /// planned for a future release.
     pub fn heartbeat_in_place<S: LockStorage, C: Clock>(
         &self,
         key: &LockKey,
