@@ -20,6 +20,7 @@ fn reentrant_acquire_does_not_roundtrip_to_storage() {
 
     let mut aopts = AcquireOptions::new(LockKey::new("k"));
     aopts.reentrant = true;
+    aopts.delete_on_release = true;
     aopts.acquire_timeout = Duration::from_millis(0);
 
     let outer = c.acquire(aopts.clone()).unwrap();

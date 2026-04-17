@@ -86,6 +86,7 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
         self: &Arc<Self>,
         opts: AcquireOptions,
     ) -> Result<OwnedLock<S, C>, AcquireError> {
+        let delete_on_release = opts.delete_on_release;
         // Reentrant path: if we already hold this key, bump refcount without
         // touching storage. Callers use this when they want nested critical
         // sections on the same resource (e.g. outer fn acquires, inner fn
@@ -96,6 +97,7 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
                 client: Arc::clone(self),
                 key: opts.key,
                 released: false,
+                delete_on_release,
             });
         }
         let item = protocol::acquire(&*self.storage, &*self.clock, &self.options.owner, &opts)?;
@@ -105,6 +107,7 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
             client: Arc::clone(self),
             key,
             released: false,
+            delete_on_release,
         })
     }
 
@@ -211,6 +214,10 @@ pub struct OwnedLock<S: LockStorage + 'static, C: Clock + 'static> {
     client: Arc<LockClient<S, C>>,
     key: LockKey,
     released: bool,
+    /// Captured from `AcquireOptions::delete_on_release` at acquire time.
+    /// Used by `Drop` so best-effort release honors the caller's policy
+    /// (hard-delete vs soft-release) instead of always hard-deleting.
+    delete_on_release: bool,
 }
 
 impl<S: LockStorage + 'static, C: Clock + 'static> OwnedLock<S, C> {
@@ -264,7 +271,7 @@ impl<S: LockStorage + 'static, C: Clock + 'static> Drop for OwnedLock<S, C> {
         }
         let _ = self.client.release(
             &self.key,
-            true,
+            self.delete_on_release,
             &ReleaseOptions {
                 best_effort: true,
                 new_data: None,

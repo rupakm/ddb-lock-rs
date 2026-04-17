@@ -25,9 +25,12 @@ fn acquire_and_release_round_trip() {
 
 #[test]
 fn owned_lock_drop_releases_best_effort() {
+    // With delete_on_release=true, Drop's best-effort release hard-deletes
+    // the row.
     let storage = MemStorage::new();
     let c = LockClient::new(storage.clone(), MockClock::new(), opts());
     let mut aopts = AcquireOptions::new(LockKey::new("k"));
+    aopts.delete_on_release = true;
     aopts.acquire_timeout = Duration::from_millis(0);
     {
         let _lock = c.acquire(aopts).unwrap();
@@ -69,6 +72,26 @@ fn get_lock_reads_without_acquiring() {
     let got = client.get_lock(&key).unwrap().expect("lock row present");
     assert_eq!(got.owner, OwnerName::new("alice"));
     assert!(!got.is_released);
+}
+
+#[test]
+fn drop_with_delete_on_release_false_leaves_soft_released_row() {
+    // When the caller explicitly requested soft-release semantics at
+    // acquire time, OwnedLock::Drop must honor that rather than
+    // unconditionally hard-deleting the row.
+    let storage = MemStorage::new();
+    let client = LockClient::new(storage.clone(), MockClock::new(), opts());
+    let mut aopts = AcquireOptions::new(LockKey::new("k"));
+    aopts.delete_on_release = false;
+    aopts.acquire_timeout = Duration::from_millis(0);
+    {
+        let _lock = client.acquire(aopts).unwrap();
+    } // Drop fires soft-release.
+    let stored = storage
+        .get(&LockKey::new("k"))
+        .unwrap()
+        .expect("row still present after soft-release");
+    assert!(stored.is_released);
 }
 
 #[test]
