@@ -23,8 +23,6 @@ pub fn acquire<S: LockStorage, C: Clock>(
     opts: &AcquireOptions,
 ) -> Result<LockItem, AcquireError> {
     let deadline = clock.now() + opts.acquire_timeout;
-    // `observed` is wired up for A9's stale-detection pass; silenced here.
-    #[allow(unused_mut)]
     let mut observed: Option<(Rvn, Instant)> = None;
 
     loop {
@@ -51,10 +49,46 @@ pub fn acquire<S: LockStorage, C: Clock>(
                     }
                 }
 
-                // Case 3: item is held by someone else. Implemented in Task A9.
-                // For now, return NotAvailable unconditionally.
-                let _ = (observed, deadline); // silence unused warnings
-                return Err(AcquireError::NotAvailable);
+                // Case 3: item is held and not released. Decide between:
+                // (a) steal because it's stale (RVN unchanged since we first saw it
+                //     and `existing.lease_duration` has elapsed locally), or
+                // (b) wait and poll, or
+                // (c) give up (skip_blocking_wait or deadline exceeded).
+
+                let is_same_rvn_as_before = observed.map(|(r, _)| r) == Some(existing.rvn);
+                let stale = match observed {
+                    Some((rvn, first_seen)) if rvn == existing.rvn => {
+                        now.saturating_duration_since(first_seen) > existing.lease_duration
+                    }
+                    _ => false,
+                };
+
+                if stale {
+                    let new = take_over(owner, opts, &existing);
+                    match storage.update_if(&existing.rvn, &existing.owner, &new) {
+                        Ok(()) => return Ok(LockItem { stored: new, acquired_at: now }),
+                        Err(StorageError::ConditionalCheckFailed) => {
+                            // Someone else took it; reset and re-observe.
+                            observed = None;
+                            continue;
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+
+                if !is_same_rvn_as_before {
+                    observed = Some((existing.rvn, now));
+                }
+
+                if opts.skip_blocking_wait {
+                    return Err(AcquireError::NotAvailable);
+                }
+
+                if now >= deadline {
+                    return Err(AcquireError::Timeout);
+                }
+
+                clock.sleep(opts.refresh_period);
             }
         }
     }

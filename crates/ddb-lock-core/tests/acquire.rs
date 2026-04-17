@@ -7,6 +7,7 @@
 //! separate binary crate that consumes `ddb-lock-core` as an ordinary
 //! dependency, so all paths resolve to the same copy.
 
+use ddb_lock_core::errors::AcquireError;
 use ddb_lock_core::options::AcquireOptions;
 use ddb_lock_core::protocol::acquire;
 use ddb_lock_core::types::{LockKey, OwnerName, Rvn, StoredLock};
@@ -46,4 +47,77 @@ fn acquires_released_soft_lock() {
     assert_eq!(lock.owner(), &OwnerName::new("alice"));
     // Data preserved by default (replace_data=false).
     assert_eq!(lock.data(), Some(&b"payload"[..]));
+}
+
+#[test]
+fn returns_not_available_when_held_and_skip_blocking_wait() {
+    let s = MemStorage::new();
+    let c = MockClock::new();
+    s.force_put(StoredLock {
+        key: LockKey::new("k"),
+        owner: OwnerName::new("bob"),
+        rvn: Rvn::new(),
+        lease_duration: Duration::from_secs(10),
+        data: None,
+        is_released: false,
+    });
+    let mut o = opts("k");
+    o.skip_blocking_wait = true;
+    let err = acquire(&s, &c, &OwnerName::new("alice"), &o).unwrap_err();
+    assert!(matches!(err, AcquireError::NotAvailable));
+}
+
+#[test]
+fn steals_stale_lock_after_lease_elapses() {
+    let s = MemStorage::new();
+    let c = MockClock::new();
+    s.force_put(StoredLock {
+        key: LockKey::new("k"),
+        owner: OwnerName::new("bob"),
+        rvn: Rvn::new(),
+        lease_duration: Duration::from_secs(10),
+        data: None,
+        is_released: false,
+    });
+
+    // Drive acquire on a worker thread; advance virtual time past the lease.
+    let s2 = s.clone();
+    let c2 = c.clone();
+    let handle = std::thread::spawn(move || {
+        let mut o = opts("k");
+        o.acquire_timeout = Duration::from_secs(60);
+        acquire(&s2, &c2, &OwnerName::new("alice"), &o)
+    });
+    // Give the worker a moment to record first-seen, then expire the lease.
+    std::thread::sleep(Duration::from_millis(20));
+    c.advance(Duration::from_secs(11));
+    let lock = handle.join().unwrap().unwrap();
+    assert_eq!(lock.owner(), &OwnerName::new("alice"));
+}
+
+#[test]
+fn times_out_when_lock_stays_held() {
+    let s = MemStorage::new();
+    let c = MockClock::new();
+    s.force_put(StoredLock {
+        key: LockKey::new("k"),
+        owner: OwnerName::new("bob"),
+        rvn: Rvn::new(),
+        lease_duration: Duration::from_secs(300), // longer than we'll wait
+        data: None,
+        is_released: false,
+    });
+
+    let s2 = s.clone();
+    let c2 = c.clone();
+    let handle = std::thread::spawn(move || {
+        let mut o = opts("k");
+        o.acquire_timeout = Duration::from_secs(5);
+        o.refresh_period = Duration::from_secs(1);
+        acquire(&s2, &c2, &OwnerName::new("alice"), &o)
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    c.advance(Duration::from_secs(6));
+    let err = handle.join().unwrap().unwrap_err();
+    assert!(matches!(err, AcquireError::Timeout));
 }
