@@ -19,6 +19,14 @@ pub fn heartbeat<S: LockStorage, C: Clock>(
     opts: &HeartbeatOptions,
 ) -> Result<(), HeartbeatError> {
     let now = clock.now();
+    // Soft-released locks share the live lock's (rvn, owner), so an
+    // update_if on the released row would silently succeed and resurrect
+    // the lock. Refuse before touching storage. This can only be observed
+    // when the caller bypasses the normal release() path (which drops the
+    // LockItem) and heartbeats a stale local handle.
+    if lock.stored.is_released {
+        return Err(HeartbeatError::OwnershipLost);
+    }
     if lock.is_expired(now) {
         return Err(HeartbeatError::LeaseExpired);
     }

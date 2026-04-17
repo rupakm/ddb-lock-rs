@@ -2,10 +2,10 @@
 //! Lives in tests/ rather than inline #[cfg(test)] to avoid the cargo
 //! dev-dep cycle with ddb-lock-memory (see tests/acquire.rs for detail).
 
-use ddb_lock_core::protocol::{acquire, heartbeat};
+use ddb_lock_core::protocol::{acquire, heartbeat, release};
 use ddb_lock_core::{
     AcquireOptions, HeartbeatError, HeartbeatOptions, LockItem, LockKey, LockStorage, OwnerName,
-    Rvn,
+    ReleaseOptions, Rvn,
 };
 use ddb_lock_memory::{MemStorage, MockClock};
 use std::time::Duration;
@@ -57,4 +57,18 @@ fn heartbeat_fails_fast_on_local_expiry() {
     c.advance(Duration::from_secs(11));
     let err = heartbeat(&s, &c, &mut item, &HeartbeatOptions::default()).unwrap_err();
     assert!(matches!(err, HeartbeatError::LeaseExpired));
+}
+
+#[test]
+fn heartbeat_rejects_soft_released_lock() {
+    // Soft-release the row, then mark the local handle released too (the
+    // release() protocol does not mutate the `&LockItem` it receives). A
+    // subsequent heartbeat on the local handle must refuse to resurrect the
+    // row rather than silently succeeding via update_if on the preserved
+    // (rvn, owner) pair.
+    let (s, c, mut item) = setup();
+    release(&s, &item, false, &ReleaseOptions::default()).unwrap();
+    item.stored.is_released = true;
+    let err = heartbeat(&s, &c, &mut item, &HeartbeatOptions::default()).unwrap_err();
+    assert!(matches!(err, HeartbeatError::OwnershipLost));
 }
