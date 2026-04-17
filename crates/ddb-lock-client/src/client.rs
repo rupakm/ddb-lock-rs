@@ -51,16 +51,22 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
         let storage = Arc::new(storage);
         let clock = Arc::new(clock);
         let held = HeldLocks::new();
-        // Heartbeat thread stays Option<None> until A13 fills it in.
-        // For now, always None regardless of `background_heartbeat` —
-        // A13 replaces this with the real spawn call.
-        let _ = options.background_heartbeat; // silence unused-field warning
+        let heartbeat_handle = if options.background_heartbeat {
+            Some(crate::heartbeat_thread::spawn(
+                Arc::clone(&storage),
+                Arc::clone(&clock),
+                held.clone(),
+                options.clone(),
+            ))
+        } else {
+            None
+        };
         Arc::new(Self {
             storage,
             clock,
             options,
             held,
-            heartbeat_handle: Mutex::new(None),
+            heartbeat_handle: Mutex::new(heartbeat_handle),
         })
     }
 

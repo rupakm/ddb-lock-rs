@@ -1,20 +1,22 @@
 // ddb-lock-client/src/heartbeat_thread.rs
-//! Heartbeat thread — real implementation lands in Task A13.
+//! Background thread that heartbeats every lock in `HeldLocks` on a period.
 
+use crate::client::ClientOptions;
+use crate::tracking::HeldLocks;
+use ddb_lock_core::{Clock, HeartbeatError, HeartbeatOptions, LockStorage, StorageError};
 use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-/// Handle returned from the heartbeat spawn; shutdown() stops the thread.
 pub struct HeartbeatHandle {
-    pub(crate) state: Arc<HeartbeatState>,
-    pub(crate) join: Option<JoinHandle<()>>,
+    state: Arc<HeartbeatState>,
+    join: Option<JoinHandle<()>>,
 }
 
 #[derive(Default)]
-pub(crate) struct HeartbeatState {
-    pub(crate) shutting_down: Mutex<bool>,
-    pub(crate) cv: Condvar,
+struct HeartbeatState {
+    shutting_down: Mutex<bool>,
+    cv: Condvar,
 }
 
 impl HeartbeatHandle {
@@ -26,6 +28,73 @@ impl HeartbeatHandle {
         }
         if let Some(j) = self.join.take() {
             let _ = j.join();
+        }
+    }
+}
+
+/// Spawn a daemon thread that heartbeats every lock in `held` on
+/// `options.heartbeat_period`. Does not hold a reference to `LockClient`;
+/// takes the subcomponents it needs so there is no ownership cycle.
+pub fn spawn<S, C>(
+    storage: Arc<S>,
+    clock: Arc<C>,
+    held: HeldLocks,
+    options: ClientOptions,
+) -> HeartbeatHandle
+where
+    S: LockStorage + 'static,
+    C: Clock + 'static,
+{
+    let state = Arc::new(HeartbeatState::default());
+    let state2 = Arc::clone(&state);
+    let join = std::thread::Builder::new()
+        .name("ddb-lock-heartbeat".into())
+        .spawn(move || run(storage, clock, held, options, state2))
+        .expect("spawn heartbeat thread");
+    HeartbeatHandle {
+        state,
+        join: Some(join),
+    }
+}
+
+fn run<S, C>(
+    storage: Arc<S>,
+    clock: Arc<C>,
+    held: HeldLocks,
+    options: ClientOptions,
+    state: Arc<HeartbeatState>,
+) where
+    S: LockStorage,
+    C: Clock,
+{
+    loop {
+        // Wait for period-or-shutdown, under the shutdown mutex.
+        {
+            let mut g = state.shutting_down.lock();
+            if *g {
+                return;
+            }
+            state.cv.wait_for(&mut g, options.heartbeat_period);
+            if *g {
+                return;
+            }
+        }
+        // Heartbeat every held lock; drop any that are lost or expired.
+        for key in held.keys() {
+            match held.heartbeat_in_place(&key, &*storage, &*clock, &HeartbeatOptions::default()) {
+                Ok(()) => {}
+                Err(HeartbeatError::OwnershipLost) | Err(HeartbeatError::LeaseExpired) => {
+                    let _ = held.remove(&key);
+                }
+                Err(HeartbeatError::Storage(StorageError::Unavailable(_)))
+                    if options.hold_lock_on_service_unavailable =>
+                {
+                    // Keep the lock locally; retry next tick.
+                }
+                Err(e) => {
+                    tracing::warn!(?key, ?e, "heartbeat error");
+                }
+            }
         }
     }
 }
