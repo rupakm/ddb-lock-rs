@@ -1,0 +1,8 @@
+[package]
+name = "ddb-lock-memory"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ddb-lock-core = { path = "../ddb-lock-core" }
+parking_lot.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "ddb-lock-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+trace = []
+
+[dependencies]
+uuid.workspace = true
+thiserror.workspace = true
+bytes.workspace = true
+tracing.workspace = true

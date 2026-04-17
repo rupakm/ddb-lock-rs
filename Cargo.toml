@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ddb-lock-core",
+    "crates/ddb-lock-memory",
+    "crates/ddb-lock-client",
+    "crates/ddb-lock-dynamodb",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+uuid = { version = "1", features = ["v4"] }
+thiserror = "1"
+parking_lot = "0.12"
+bytes = "1"
+tracing = "0.1"
+
+# Dev
+proptest = "1"

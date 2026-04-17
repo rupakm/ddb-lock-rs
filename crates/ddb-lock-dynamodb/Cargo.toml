@@ -1,0 +1,13 @@
+[package]
+name = "ddb-lock-dynamodb"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ddb-lock-core = { path = "../ddb-lock-core" }
+aws-config = "1"
+aws-sdk-dynamodb = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+thiserror.workspace = true
+uuid.workspace = true
+bytes.workspace = true

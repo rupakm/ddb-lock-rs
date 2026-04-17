@@ -1,0 +1,9 @@
+[package]
+name = "ddb-lock-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ddb-lock-core = { path = "../ddb-lock-core" }
+parking_lot.workspace = true
+tracing.workspace = true
