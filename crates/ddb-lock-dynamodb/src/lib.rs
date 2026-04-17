@@ -2,3 +2,6 @@
 
 pub mod attrs;
 pub mod conditions;
+pub mod storage;
+
+pub use storage::DynamoDbStorage;
