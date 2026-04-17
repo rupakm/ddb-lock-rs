@@ -10,3 +10,4 @@ tracing.workspace = true
 
 [dev-dependencies]
 ddb-lock-memory = { path = "../ddb-lock-memory" }
+proptest = { workspace = true }
