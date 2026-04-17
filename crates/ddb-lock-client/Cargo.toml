@@ -7,3 +7,6 @@ edition.workspace = true
 ddb-lock-core = { path = "../ddb-lock-core" }
 parking_lot.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+ddb-lock-memory = { path = "../ddb-lock-memory" }

@@ -1,0 +1,53 @@
+// crates/ddb-lock-client/tests/basic.rs
+use ddb_lock_client::{ClientOptions, LockClient};
+use ddb_lock_core::{AcquireOptions, LockKey, LockStorage, OwnerName, ReleaseOptions};
+use ddb_lock_memory::{MemStorage, MockClock};
+use std::time::Duration;
+
+fn opts() -> ClientOptions {
+    let mut o = ClientOptions::new(OwnerName::new("alice"));
+    o.background_heartbeat = false; // A12 has no real heartbeat thread
+    o
+}
+
+#[test]
+fn acquire_and_release_round_trip() {
+    let storage = MemStorage::new();
+    let c = LockClient::new(storage.clone(), MockClock::new(), opts());
+    let mut aopts = AcquireOptions::new(LockKey::new("k"));
+    aopts.acquire_timeout = Duration::from_millis(0);
+    let lock = c.acquire(aopts).unwrap();
+    assert_eq!(lock.key(), &LockKey::new("k"));
+    let released = lock.release(true, &ReleaseOptions::default()).unwrap();
+    assert!(released);
+    assert!(storage.get(&LockKey::new("k")).unwrap().is_none());
+}
+
+#[test]
+fn owned_lock_drop_releases_best_effort() {
+    let storage = MemStorage::new();
+    let c = LockClient::new(storage.clone(), MockClock::new(), opts());
+    let mut aopts = AcquireOptions::new(LockKey::new("k"));
+    aopts.acquire_timeout = Duration::from_millis(0);
+    {
+        let _lock = c.acquire(aopts).unwrap();
+        assert!(storage.get(&LockKey::new("k")).unwrap().is_some());
+    } // Drop fires, best-effort release deletes the row.
+    assert!(storage.get(&LockKey::new("k")).unwrap().is_none());
+}
+
+#[test]
+fn client_outlives_last_owned_lock_via_arc() {
+    // An OwnedLock keeps the client alive via Arc clone.
+    let storage = MemStorage::new();
+    let client = LockClient::new(storage.clone(), MockClock::new(), opts());
+    let mut aopts = AcquireOptions::new(LockKey::new("k"));
+    aopts.acquire_timeout = Duration::from_millis(0);
+    let lock = client.acquire(aopts).unwrap();
+    // Drop the caller's client Arc; the lock still holds one.
+    drop(client);
+    // Heartbeat and release still work.
+    let released = lock.release(true, &ReleaseOptions::default()).unwrap();
+    assert!(released);
+    assert!(storage.get(&LockKey::new("k")).unwrap().is_none());
+}
