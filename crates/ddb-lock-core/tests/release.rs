@@ -1,11 +1,10 @@
 //! Integration tests for protocol::release.
 //! Lives in tests/ to avoid the cargo dev-dep cycle with ddb-lock-memory.
 
-use ddb_lock_core::{
-    AcquireOptions, LockItem, LockKey, LockStorage, OwnerName, ReleaseError,
-    ReleaseOptions, Rvn,
-};
 use ddb_lock_core::protocol::{acquire, release};
+use ddb_lock_core::{
+    AcquireOptions, LockItem, LockKey, LockStorage, OwnerName, ReleaseError, ReleaseOptions, Rvn,
+};
 use ddb_lock_memory::{MemStorage, MockClock};
 use std::time::Duration;
 
@@ -29,9 +28,13 @@ fn delete_release_removes_item() {
 #[test]
 fn soft_release_marks_released_and_preserves_item() {
     let (s, item) = setup();
+    let rvn_before = item.rvn();
     release(&s, &item, false, &ReleaseOptions::default()).unwrap();
     let stored = s.get(item.key()).unwrap().unwrap();
     assert!(stored.is_released);
+    // RVN preservation is load-bearing: acquire's soft-release takeover
+    // and hot-reconnect both require the stored RVN to match the handle.
+    assert_eq!(stored.rvn, rvn_before);
 }
 
 #[test]
@@ -66,7 +69,11 @@ fn best_effort_release_swallows_ownership_loss() {
         &s,
         &item,
         true,
-        &ReleaseOptions { new_data: None, best_effort: true },
-    ).unwrap();
+        &ReleaseOptions {
+            new_data: None,
+            best_effort: true,
+        },
+    )
+    .unwrap();
     assert!(!ok);
 }

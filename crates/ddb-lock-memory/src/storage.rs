@@ -10,7 +10,9 @@ pub struct MemStorage {
 }
 
 impl MemStorage {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Test-only: forcibly insert or overwrite an item, bypassing conditions.
     #[doc(hidden)]
@@ -24,8 +26,12 @@ impl MemStorage {
         self.inner.lock().remove(key);
     }
 
-    pub fn len(&self) -> usize { self.inner.lock().len() }
-    pub fn is_empty(&self) -> bool { self.inner.lock().is_empty() }
+    pub fn len(&self) -> usize {
+        self.inner.lock().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.inner.lock().is_empty()
+    }
 }
 
 impl LockStorage for MemStorage {
@@ -114,14 +120,19 @@ mod tests {
         let old = sample("k", "alice", Rvn::new());
         s.put_if_absent(&old).unwrap();
 
-        let new = StoredLock { rvn: Rvn::new(), ..old.clone() };
+        let new = StoredLock {
+            rvn: Rvn::new(),
+            ..old.clone()
+        };
 
         // Wrong RVN
         let err = s.update_if(&Rvn::new(), &old.owner, &new).unwrap_err();
         assert!(matches!(err, StorageError::ConditionalCheckFailed));
 
         // Wrong owner
-        let err = s.update_if(&old.rvn, &OwnerName::new("bob"), &new).unwrap_err();
+        let err = s
+            .update_if(&old.rvn, &OwnerName::new("bob"), &new)
+            .unwrap_err();
         assert!(matches!(err, StorageError::ConditionalCheckFailed));
 
         // Correct: succeeds

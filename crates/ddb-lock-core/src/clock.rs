@@ -14,8 +14,12 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now(&self) -> Instant { Instant::now() }
-    fn sleep(&self, duration: Duration) { std::thread::sleep(duration); }
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 #[cfg(test)]

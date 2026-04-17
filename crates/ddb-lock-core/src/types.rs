@@ -9,11 +9,17 @@ pub struct LockKey {
 
 impl LockKey {
     pub fn new(partition: impl Into<String>) -> Self {
-        Self { partition: partition.into(), sort: None }
+        Self {
+            partition: partition.into(),
+            sort: None,
+        }
     }
 
     pub fn with_sort(partition: impl Into<String>, sort: impl Into<String>) -> Self {
-        Self { partition: partition.into(), sort: Some(sort.into()) }
+        Self {
+            partition: partition.into(),
+            sort: Some(sort.into()),
+        }
     }
 }
 
@@ -21,19 +27,27 @@ impl LockKey {
 pub struct OwnerName(pub String);
 
 impl OwnerName {
-    pub fn new(name: impl Into<String>) -> Self { Self(name.into()) }
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rvn(pub Uuid);
 
 impl Rvn {
-    pub fn new() -> Self { Self(Uuid::new_v4()) }
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
 }
 
 impl Default for Rvn {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,10 +67,18 @@ pub struct LockItem {
 }
 
 impl LockItem {
-    pub fn key(&self) -> &LockKey { &self.stored.key }
-    pub fn owner(&self) -> &OwnerName { &self.stored.owner }
-    pub fn rvn(&self) -> Rvn { self.stored.rvn }
-    pub fn data(&self) -> Option<&[u8]> { self.stored.data.as_deref() }
+    pub fn key(&self) -> &LockKey {
+        &self.stored.key
+    }
+    pub fn owner(&self) -> &OwnerName {
+        &self.stored.owner
+    }
+    pub fn rvn(&self) -> Rvn {
+        self.stored.rvn
+    }
+    pub fn data(&self) -> Option<&[u8]> {
+        self.stored.data.as_deref()
+    }
 
     pub fn is_expired(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.acquired_at) > self.stored.lease_duration
@@ -94,7 +116,10 @@ mod tests {
             data: None,
             is_released: false,
         };
-        let item = LockItem { stored, acquired_at: now };
+        let item = LockItem {
+            stored,
+            acquired_at: now,
+        };
         assert!(!item.is_expired(now + Duration::from_secs(4)));
         assert!(item.is_expired(now + Duration::from_secs(6)));
     }

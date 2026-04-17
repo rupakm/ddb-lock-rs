@@ -29,14 +29,19 @@ struct State {
 impl Default for Inner {
     fn default() -> Self {
         Self {
-            state: Mutex::new(State { base: Instant::now(), offset: Duration::ZERO }),
+            state: Mutex::new(State {
+                base: Instant::now(),
+                offset: Duration::ZERO,
+            }),
             cv: Condvar::new(),
         }
     }
 }
 
 impl MockClock {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Advance virtual time by `d`, waking any threads sleeping past the new
     /// virtual now.

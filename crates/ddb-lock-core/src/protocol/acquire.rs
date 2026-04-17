@@ -32,7 +32,12 @@ pub fn acquire<S: LockStorage, C: Clock>(
             None => {
                 let new = build_new(owner, opts);
                 match storage.put_if_absent(&new) {
-                    Ok(()) => return Ok(LockItem { stored: new, acquired_at: now }),
+                    Ok(()) => {
+                        return Ok(LockItem {
+                            stored: new,
+                            acquired_at: now,
+                        })
+                    }
                     Err(StorageError::ConditionalCheckFailed) => continue,
                     Err(e) => return Err(e.into()),
                 }
@@ -43,7 +48,12 @@ pub fn acquire<S: LockStorage, C: Clock>(
                 if existing.is_released {
                     let new = take_over(owner, opts, &existing);
                     match storage.update_if(&existing.rvn, &existing.owner, &new) {
-                        Ok(()) => return Ok(LockItem { stored: new, acquired_at: now }),
+                        Ok(()) => {
+                            return Ok(LockItem {
+                                stored: new,
+                                acquired_at: now,
+                            })
+                        }
                         Err(StorageError::ConditionalCheckFailed) => continue,
                         Err(e) => return Err(e.into()),
                     }
@@ -66,7 +76,12 @@ pub fn acquire<S: LockStorage, C: Clock>(
                 if stale {
                     let new = take_over(owner, opts, &existing);
                     match storage.update_if(&existing.rvn, &existing.owner, &new) {
-                        Ok(()) => return Ok(LockItem { stored: new, acquired_at: now }),
+                        Ok(()) => {
+                            return Ok(LockItem {
+                                stored: new,
+                                acquired_at: now,
+                            })
+                        }
                         Err(StorageError::ConditionalCheckFailed) => {
                             // Someone else took it; reset and re-observe.
                             observed = None;
@@ -111,7 +126,11 @@ fn take_over(owner: &OwnerName, opts: &AcquireOptions, existing: &StoredLock) ->
         owner: owner.clone(),
         rvn: Rvn::new(),
         lease_duration: opts.lease_duration,
-        data: if opts.replace_data { opts.data.clone() } else { existing.data.clone() },
+        data: if opts.replace_data {
+            opts.data.clone()
+        } else {
+            existing.data.clone()
+        },
         is_released: false,
     }
 }

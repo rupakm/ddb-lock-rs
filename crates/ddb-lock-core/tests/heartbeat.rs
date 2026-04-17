@@ -2,11 +2,11 @@
 //! Lives in tests/ rather than inline #[cfg(test)] to avoid the cargo
 //! dev-dep cycle with ddb-lock-memory (see tests/acquire.rs for detail).
 
+use ddb_lock_core::protocol::{acquire, heartbeat};
 use ddb_lock_core::{
     AcquireOptions, HeartbeatError, HeartbeatOptions, LockItem, LockKey, LockStorage, OwnerName,
     Rvn,
 };
-use ddb_lock_core::protocol::{acquire, heartbeat};
 use ddb_lock_memory::{MemStorage, MockClock};
 use std::time::Duration;
 
@@ -32,7 +32,9 @@ fn heartbeat_rotates_rvn_and_refreshes_lease() {
 #[test]
 fn heartbeat_updates_data_when_requested() {
     let (s, c, mut item) = setup();
-    let opts = HeartbeatOptions { new_data: Some(Some(b"new".to_vec())) };
+    let opts = HeartbeatOptions {
+        new_data: Some(Some(b"new".to_vec())),
+    };
     heartbeat(&s, &c, &mut item, &opts).unwrap();
     assert_eq!(item.data(), Some(&b"new"[..]));
 }
