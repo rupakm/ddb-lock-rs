@@ -2,3 +2,6 @@
 /target
 Cargo.lock
 .DS_Store
+
+# proptest minimized failing cases — reproduce from CI seed, don't persist.
+proptest-regressions/
