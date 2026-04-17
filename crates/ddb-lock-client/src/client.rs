@@ -1,5 +1,6 @@
 // ddb-lock-client/src/client.rs
 use crate::heartbeat_thread::HeartbeatHandle;
+use crate::session_monitor::{SessionMonitor, SessionMonitorRegistry};
 use crate::tracking::HeldLocks;
 use ddb_lock_core::{
     protocol, AcquireError, AcquireOptions, Clock, HeartbeatError, HeartbeatOptions, LockKey,
@@ -44,6 +45,7 @@ pub struct LockClient<S: LockStorage + 'static, C: Clock + 'static> {
     pub(crate) options: ClientOptions,
     pub(crate) held: HeldLocks,
     pub(crate) heartbeat_handle: Mutex<Option<HeartbeatHandle>>,
+    pub(crate) session_monitors: SessionMonitorRegistry,
 }
 
 impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
@@ -51,11 +53,13 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
         let storage = Arc::new(storage);
         let clock = Arc::new(clock);
         let held = HeldLocks::new();
+        let session_monitors = SessionMonitorRegistry::new();
         let heartbeat_handle = if options.background_heartbeat {
             Some(crate::heartbeat_thread::spawn(
                 Arc::clone(&storage),
                 Arc::clone(&clock),
                 held.clone(),
+                session_monitors.clone(),
                 options.clone(),
             ))
         } else {
@@ -67,6 +71,7 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
             options,
             held,
             heartbeat_handle: Mutex::new(heartbeat_handle),
+            session_monitors,
         })
     }
 
@@ -124,6 +129,14 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
             Some(i) => i,
             None => return Ok(true),
         };
+        // Lock fully released (refcount → 0). Shut down any session monitor
+        // for this key BEFORE the storage release so the monitor cannot fire
+        // spuriously in the brief window before the storage call completes.
+        // `shutdown()` just joins a condvar-waiting thread, so it returns
+        // quickly in the common case.
+        if let Some(monitor) = self.session_monitors.remove(key) {
+            monitor.shutdown();
+        }
         protocol::release(&*self.storage, &item, delete_on_release, opts)
     }
 
@@ -154,6 +167,10 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
                 );
             }
         }
+        // Shutdown all session monitors.
+        for m in self.session_monitors.drain_all() {
+            m.shutdown();
+        }
         // Shutdown heartbeat thread if present.
         if let Some(h) = self.heartbeat_handle.lock().take() {
             h.shutdown();
@@ -180,6 +197,9 @@ impl<S: LockStorage + 'static, C: Clock + 'static> Drop for LockClient<S, C> {
                 );
             }
         }
+        for m in self.session_monitors.drain_all() {
+            m.shutdown();
+        }
         if let Some(h) = self.heartbeat_handle.lock().take() {
             h.shutdown();
         }
@@ -205,6 +225,35 @@ impl<S: LockStorage + 'static, C: Clock + 'static> OwnedLock<S, C> {
     pub fn release(mut self, delete: bool, opts: &ReleaseOptions) -> Result<bool, ReleaseError> {
         self.released = true;
         self.client.release(&self.key, delete, opts)
+    }
+
+    /// Register a callback that fires if this lock's lease enters the
+    /// "danger zone" — i.e., more than `lease_duration - safe_time` has
+    /// elapsed since the last successful heartbeat (or since acquire, if no
+    /// heartbeat has happened yet). The callback runs on a dedicated daemon
+    /// thread.
+    ///
+    /// Only one monitor per key is permitted; calling `on_danger` again on
+    /// the same key shuts down the previous monitor (without firing it) and
+    /// replaces it. Monitor is automatically shut down on
+    /// [`release`](Self::release), on drop of the owning `LockClient`, or
+    /// via [`LockClient::close`].
+    ///
+    /// # Panics
+    /// Panics if `safe_time >= client.options().lease_duration`.
+    pub fn on_danger(&self, safe_time: Duration, cb: impl FnOnce() + Send + 'static) {
+        let lease_duration = self.client.options.lease_duration;
+        let monitor = SessionMonitor::start(lease_duration, safe_time, cb);
+        if let Some(prev) = self
+            .client
+            .session_monitors
+            .insert(self.key.clone(), monitor)
+        {
+            // Shutdown the previous monitor off-lock; `insert` has already
+            // released its internal mutex by the time it returns the prior
+            // value.
+            prev.shutdown();
+        }
     }
 }
 

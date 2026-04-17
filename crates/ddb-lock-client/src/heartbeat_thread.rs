@@ -2,6 +2,7 @@
 //! Background thread that heartbeats every lock in `HeldLocks` on a period.
 
 use crate::client::ClientOptions;
+use crate::session_monitor::SessionMonitorRegistry;
 use crate::tracking::HeldLocks;
 use ddb_lock_core::{Clock, HeartbeatError, HeartbeatOptions, LockStorage, StorageError};
 use parking_lot::{Condvar, Mutex};
@@ -39,6 +40,7 @@ pub fn spawn<S, C>(
     storage: Arc<S>,
     clock: Arc<C>,
     held: HeldLocks,
+    session_monitors: SessionMonitorRegistry,
     options: ClientOptions,
 ) -> HeartbeatHandle
 where
@@ -49,7 +51,7 @@ where
     let state2 = Arc::clone(&state);
     let join = std::thread::Builder::new()
         .name("ddb-lock-heartbeat".into())
-        .spawn(move || run(storage, clock, held, options, state2))
+        .spawn(move || run(storage, clock, held, session_monitors, options, state2))
         .expect("spawn heartbeat thread");
     HeartbeatHandle {
         state,
@@ -61,6 +63,7 @@ fn run<S, C>(
     storage: Arc<S>,
     clock: Arc<C>,
     held: HeldLocks,
+    session_monitors: SessionMonitorRegistry,
     options: ClientOptions,
     state: Arc<HeartbeatState>,
 ) where
@@ -82,7 +85,11 @@ fn run<S, C>(
         // Heartbeat every held lock; drop any that are lost or expired.
         for key in held.keys() {
             match held.heartbeat_in_place(&key, &*storage, &*clock, &HeartbeatOptions::default()) {
-                Ok(()) => {}
+                Ok(()) => {
+                    // Tell any associated session monitor its lease was
+                    // refreshed; this resets the danger-zone timer.
+                    session_monitors.record_heartbeat(&key);
+                }
                 Err(HeartbeatError::OwnershipLost) | Err(HeartbeatError::LeaseExpired) => {
                     let _ = held.remove(&key);
                 }
