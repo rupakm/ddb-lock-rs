@@ -64,14 +64,17 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
         })
     }
 
+    /// Read-only view of this client's configuration. Useful when callers
+    /// want to explicitly sync an `AcquireOptions::lease_duration` with the
+    /// client-level default — see the module-level doc for the pattern.
+    pub fn options(&self) -> &ClientOptions {
+        &self.options
+    }
+
     pub fn acquire(
         self: &Arc<Self>,
-        mut opts: AcquireOptions,
+        opts: AcquireOptions,
     ) -> Result<OwnedLock<S, C>, AcquireError> {
-        // Inherit lease_duration from client options if caller left the default.
-        if opts.lease_duration == Duration::from_secs(20) {
-            opts.lease_duration = self.options.lease_duration;
-        }
         let item = protocol::acquire(&*self.storage, &*self.clock, &self.options.owner, &opts)?;
         let key = item.stored.key.clone();
         self.held.insert(item);
