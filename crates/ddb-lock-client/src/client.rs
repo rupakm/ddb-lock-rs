@@ -249,7 +249,15 @@ impl<S: LockStorage + 'static, C: Clock + 'static> OwnedLock<S, C> {
     /// # Panics
     /// Panics if `safe_time >= client.options().lease_duration`.
     pub fn on_danger(&self, safe_time: Duration, cb: impl FnOnce() + Send + 'static) {
-        let lease_duration = self.client.options.lease_duration;
+        // Use this specific lock's lease_duration (from AcquireOptions at
+        // acquire time), falling back to the client-wide default only if the
+        // key has somehow been removed from HeldLocks between the caller
+        // obtaining `self` and now (shouldn't happen in practice).
+        let lease_duration = self
+            .client
+            .held
+            .lease_duration_of(&self.key)
+            .unwrap_or(self.client.options.lease_duration);
         let monitor = SessionMonitor::start(lease_duration, safe_time, cb);
         if let Some(prev) = self
             .client

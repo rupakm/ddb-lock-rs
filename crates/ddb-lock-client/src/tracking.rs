@@ -5,6 +5,7 @@ use ddb_lock_core::{
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Shared map of locks currently owned by this client.
 ///
@@ -64,6 +65,17 @@ impl HeldLocks {
 
     pub fn keys(&self) -> Vec<LockKey> {
         self.inner.lock().keys().cloned().collect()
+    }
+
+    /// Return the per-lock `lease_duration` tracked at acquire time, if the
+    /// key is held. Used by `OwnedLock::on_danger` so the session monitor
+    /// times the danger zone against the lock's own lease rather than the
+    /// client-wide default.
+    pub fn lease_duration_of(&self, key: &LockKey) -> Option<Duration> {
+        self.inner
+            .lock()
+            .get(key)
+            .map(|(item, _)| item.stored.lease_duration)
     }
 
     /// Heartbeat a held lock under the held-locks lock, so the tracked
