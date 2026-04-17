@@ -151,8 +151,26 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
         self.storage.get(key)
     }
 
-    /// Explicitly release all held locks and stop the heartbeat thread.
-    /// Equivalent to dropping the last `Arc<LockClient>`, but synchronous.
+    /// Explicitly release all currently-held locks and stop the heartbeat
+    /// thread. Equivalent to dropping the last `Arc<LockClient>`, but
+    /// synchronous.
+    ///
+    /// # Caution
+    ///
+    /// `close()` consumes the caller's `Arc<Self>`, but outstanding
+    /// `OwnedLock` handles hold their own `Arc` clones and keep the client
+    /// alive. After `close()` returns:
+    /// - Their tracked state is gone from `HeldLocks`.
+    /// - Their storage rows have been deleted.
+    /// - The `OwnedLock`s are silently dead: subsequent `heartbeat` calls
+    ///   return `HeartbeatError::OwnershipLost`, and subsequent
+    ///   `Drop`/`release` calls return `Ok(true)` via the lenient-release
+    ///   path (the key is no longer in `HeldLocks`).
+    ///
+    /// In practice: only call `close()` when you're certain no outstanding
+    /// `OwnedLock`s exist, or when you explicitly want to revoke them. If
+    /// you need per-handle coordination, release each `OwnedLock` manually
+    /// instead.
     pub fn close(self: Arc<Self>) {
         // Release everything we hold. Forcibly drop each entry regardless of
         // refcount: `close` is a full shutdown, so reentrant refcounts on
