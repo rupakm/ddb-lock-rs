@@ -4,6 +4,7 @@
 pub mod clock;
 pub mod errors;
 pub mod options;
+pub mod protocol;
 pub mod storage;
 pub mod types;
 
