@@ -11,3 +11,8 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 thiserror.workspace = true
 uuid.workspace = true
 bytes.workspace = true
+
+[dev-dependencies]
+ddb-lock-client = { path = "../ddb-lock-client" }
+ddb-lock-memory = { path = "../ddb-lock-memory" }
+uuid = { version = "1", features = ["v4"] }
