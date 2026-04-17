@@ -7,9 +7,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Shared map of locks currently owned by this client.
+///
+/// Each key maps to a `(LockItem, refcount)` pair. `insert_new` creates an
+/// entry with refcount=1; `bump_if_held` increments an existing one;
+/// `release_one` decrements and returns the item iff the refcount hit zero,
+/// signalling to the caller that a storage release is now appropriate.
 #[derive(Debug, Clone, Default)]
 pub struct HeldLocks {
-    inner: Arc<Mutex<HashMap<LockKey, LockItem>>>,
+    inner: Arc<Mutex<HashMap<LockKey, (LockItem, u32)>>>,
 }
 
 impl HeldLocks {
@@ -17,12 +22,40 @@ impl HeldLocks {
         Self::default()
     }
 
-    pub fn insert(&self, item: LockItem) {
-        self.inner.lock().insert(item.stored.key.clone(), item);
+    /// Insert a newly acquired lock with refcount=1.
+    pub fn insert_new(&self, item: LockItem) {
+        self.inner.lock().insert(item.stored.key.clone(), (item, 1));
     }
 
+    /// If the key is already held, bump the refcount and return a clone of
+    /// the current `LockItem`. Returns `None` if the key isn't held.
+    pub fn bump_if_held(&self, key: &LockKey) -> Option<LockItem> {
+        let mut guard = self.inner.lock();
+        guard.get_mut(key).map(|(item, rc)| {
+            *rc += 1;
+            item.clone()
+        })
+    }
+
+    /// Decrement the refcount. If it hits zero, remove the entry and return
+    /// the `LockItem` so the caller can storage-release it. Returns `None` if
+    /// the refcount is still positive (reentrant handle released but outer
+    /// handle still alive) or if the key isn't held at all.
+    pub fn release_one(&self, key: &LockKey) -> Option<LockItem> {
+        let mut guard = self.inner.lock();
+        let (_, rc) = guard.get_mut(key)?;
+        *rc -= 1;
+        if *rc == 0 {
+            guard.remove(key).map(|(item, _)| item)
+        } else {
+            None
+        }
+    }
+
+    /// Unconditionally remove the entry (used by `Drop` / shutdown paths).
+    /// Returns the `LockItem` if it was present.
     pub fn remove(&self, key: &LockKey) -> Option<LockItem> {
-        self.inner.lock().remove(key)
+        self.inner.lock().remove(key).map(|(item, _)| item)
     }
 
     pub fn contains(&self, key: &LockKey) -> bool {
@@ -44,7 +77,7 @@ impl HeldLocks {
     ) -> Result<(), HeartbeatError> {
         let mut guard = self.inner.lock();
         match guard.get_mut(key) {
-            Some(item) => protocol::heartbeat(storage, clock, item, opts),
+            Some((item, _rc)) => protocol::heartbeat(storage, clock, item, opts),
             None => Err(HeartbeatError::OwnershipLost),
         }
     }

@@ -81,9 +81,21 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
         self: &Arc<Self>,
         opts: AcquireOptions,
     ) -> Result<OwnedLock<S, C>, AcquireError> {
+        // Reentrant path: if we already hold this key, bump refcount without
+        // touching storage. Callers use this when they want nested critical
+        // sections on the same resource (e.g. outer fn acquires, inner fn
+        // re-acquires, both drop OwnedLocks; only the last drop
+        // storage-releases).
+        if opts.reentrant && self.held.bump_if_held(&opts.key).is_some() {
+            return Ok(OwnedLock {
+                client: Arc::clone(self),
+                key: opts.key,
+                released: false,
+            });
+        }
         let item = protocol::acquire(&*self.storage, &*self.clock, &self.options.owner, &opts)?;
         let key = item.stored.key.clone();
-        self.held.insert(item);
+        self.held.insert_new(item);
         Ok(OwnedLock {
             client: Arc::clone(self),
             key,
@@ -102,9 +114,15 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
         delete_on_release: bool,
         opts: &ReleaseOptions,
     ) -> Result<bool, ReleaseError> {
-        let item = match self.held.remove(key) {
+        // `release_one` decrements the refcount; it returns `Some(item)` only
+        // when the refcount reaches zero, at which point we actually
+        // storage-release. `None` means either (a) the key is still held by
+        // an outer handle (reentrant inner-release, no-op) or (b) the key
+        // isn't held at all (lenient no-op — the primary caller is
+        // `OwnedLock::Drop`, which must never panic/error).
+        let item = match self.held.release_one(key) {
             Some(i) => i,
-            None => return Err(ReleaseError::OwnershipLost),
+            None => return Ok(true),
         };
         protocol::release(&*self.storage, &item, delete_on_release, opts)
     }
@@ -120,16 +138,21 @@ impl<S: LockStorage + 'static, C: Clock + 'static> LockClient<S, C> {
     /// Explicitly release all held locks and stop the heartbeat thread.
     /// Equivalent to dropping the last `Arc<LockClient>`, but synchronous.
     pub fn close(self: Arc<Self>) {
-        // Release everything we hold.
+        // Release everything we hold. Forcibly drop each entry regardless of
+        // refcount: `close` is a full shutdown, so reentrant refcounts on
+        // still-live `OwnedLock`s are intentionally bypassed.
         for key in self.held.keys() {
-            let _ = self.release(
-                &key,
-                true,
-                &ReleaseOptions {
-                    best_effort: true,
-                    new_data: None,
-                },
-            );
+            if let Some(item) = self.held.remove(&key) {
+                let _ = protocol::release(
+                    &*self.storage,
+                    &item,
+                    true,
+                    &ReleaseOptions {
+                        best_effort: true,
+                        new_data: None,
+                    },
+                );
+            }
         }
         // Shutdown heartbeat thread if present.
         if let Some(h) = self.heartbeat_handle.lock().take() {
