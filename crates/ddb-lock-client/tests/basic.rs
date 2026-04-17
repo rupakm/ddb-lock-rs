@@ -51,3 +51,47 @@ fn client_outlives_last_owned_lock_via_arc() {
     assert!(released);
     assert!(storage.get(&LockKey::new("k")).unwrap().is_none());
 }
+
+#[test]
+fn get_lock_reads_without_acquiring() {
+    let storage = MemStorage::new();
+    let client = LockClient::new(storage.clone(), MockClock::new(), opts());
+    let key = LockKey::new("k");
+
+    // Empty storage: get_lock returns None.
+    assert!(client.get_lock(&key).unwrap().is_none());
+
+    // Acquire, then get_lock reflects the real row.
+    let mut aopts = AcquireOptions::new(key.clone());
+    aopts.acquire_timeout = Duration::from_millis(0);
+    let _lock = client.acquire(aopts).unwrap();
+
+    let got = client.get_lock(&key).unwrap().expect("lock row present");
+    assert_eq!(got.owner, OwnerName::new("alice"));
+    assert!(!got.is_released);
+}
+
+#[test]
+fn close_releases_all_held_locks() {
+    let storage = MemStorage::new();
+    let client = LockClient::new(storage.clone(), MockClock::new(), opts());
+
+    let mut a1 = AcquireOptions::new(LockKey::new("k1"));
+    a1.acquire_timeout = Duration::from_millis(0);
+    let _l1 = client.acquire(a1).unwrap();
+    let mut a2 = AcquireOptions::new(LockKey::new("k2"));
+    a2.acquire_timeout = Duration::from_millis(0);
+    let _l2 = client.acquire(a2).unwrap();
+
+    assert_eq!(storage.len(), 2);
+
+    // close() consumes the user's Arc. OwnedLocks _l1/_l2 hold their own Arcs
+    // and keep the client alive after close returns.
+    client.close();
+
+    // close() should have released both locks synchronously.
+    assert_eq!(storage.len(), 0);
+
+    // _l1/_l2 drop at scope exit. Their best-effort release on already-gone
+    // keys is a no-op (leniency from A14).
+}
