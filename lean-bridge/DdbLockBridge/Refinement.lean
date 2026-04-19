@@ -363,6 +363,7 @@ theorem heartbeat_refines
             (∃ sl, rPre.items (lockPre.stored).key = some sl ∧
                    sl.owner = (lockPre.stored).owner ∧
                    sl.rvn = (lockPre.stored).rvn ∧
+                   sl.isReleased = false ∧
                    sl.leaseToken = (lockPre.stored).leaseToken) ∧
             rPost.items.dom (lockPost.stored).key ∧
             rPost.items (lockPost.stored).key = some (lockPost.stored) ∧
@@ -370,22 +371,20 @@ theorem heartbeat_refines
             rPost.nextLeaseToken = rPre.nextLeaseToken) ∧
       (∀ k, k ≠ (lockPre.stored).key → rPost.items k = rPre.items k) ∧
       (∀ x, rPre.usedRvns x → rPost.usedRvns x))
-    -- Residual bridge hypothesis bundle (Phase 3 D, 2026-04-19):
+    -- Residual bridge hypothesis (E1 fix landed, 2026-04-19 later):
     -- Phase 2's `heartbeat_bridge_inv` had three conjuncts; conjunct
-    -- (1) "rvnToNat image preservation" is now a PROVEN consequence
-    -- of the new `lease_token`-carrying contract (via
-    -- `(lockPost.stored).leaseToken = (lockPre.stored).leaseToken` and
-    -- `SimRelV2`'s switch from `rvnToNat sl.rvn` to `sl.leaseToken`).
-    -- The remaining two conjuncts remain refinement-layer invariants
-    -- — (2) stored-row isReleased alignment (refinement-layer
-    -- invariant: no concurrent stale release on the held key) and
-    -- (3) `believesLeader p` (Leslie `MsgNetInv.holder_believes`
-    -- transfer). They are still threaded as hypotheses.
+    -- (1) "rvnToNat image preservation" is a PROVEN consequence of the
+    -- Phase-3-D `leaseToken`-carrying contract, and conjunct (2)
+    -- "storage `isReleased` alignment" is now ALSO a proven consequence
+    -- of the E1-fixed heartbeat contract — the strengthened `update_if`
+    -- CAS plus the new `sl.isReleased = false` witness in the pre-state
+    -- CAS bundle make the alignment a theorem-from-contract. Only
+    -- conjunct (3) `believesLeader p` (Leslie `MsgNetInv.holder_believes`
+    -- transfer) remains refinement-layer; still threaded as a
+    -- hypothesis here, but the Ok-case below no longer consumes an
+    -- `isReleased`-alignment bridge fact.
     (hBridge :
       result = HeartbeatResult.ok →
-        -- (2) Stored-row isReleased matches caller's view.
-        (∀ sl, rPre.items (lockPre.stored).key = some sl →
-               sl.isReleased = (lockPre.stored).isReleased) ∧
         -- (3) Principal believes leader.
         mPre.believesLeader (ownerToFinN n hn (lockPre.stored).owner) = true) :
     ∃ (mPost : MsgLeaseState n),
@@ -426,16 +425,18 @@ theorem heartbeat_refines
     obtain ⟨hKeyEq, hOwnerEq, hReleasedEq, hLockPreReleasedFalse, _hAcqAt,
             _hRvnFresh, _hRvnUsedPost, _hPreDom, hPreCAS, _hPostDom, hPostEntry,
             hLockPostTokenEq, hCtrPreserved⟩ := hEnsures
-    obtain ⟨slPre, hPreEntry, hPreSlOwner, _hPreSlRvn, hPreSlTokenEq⟩ := hPreCAS
-    -- Apply `hBridge` to get the two residual bridge facts.
-    obtain ⟨hBridgeReleasedAlign, hBridgeBelieves⟩ := hBridge hr
+    -- E1 fix: the pre-state CAS witness now also exposes
+    -- `sl.isReleased = false`. Formerly a refinement-layer axiom
+    -- (conjunct (2) of `heartbeat_bridge_inv`), now a direct
+    -- consequence of the strengthened `update_if` CAS.
+    obtain ⟨slPre, hPreEntry, hPreSlOwner, _hPreSlRvn, hSlReleasedFalse,
+            hPreSlTokenEq⟩ := hPreCAS
+    -- Apply `hBridge` to get the sole remaining bridge fact
+    -- (believesLeader coherence; see Fix 2 / SimRelV2 augmentation
+    -- for the plan to discharge it).
+    have hBridgeBelieves := hBridge hr
     -- Primary-key heartbeat is the only case (hKeyPrim enforces it).
     have hKey : (lockPre.stored).key = primaryKey := hKeyPrim
-    -- Derive slPre.isReleased = false from bridge(2) + lockPre fact.
-    have hSlReleasedFalse : slPre.isReleased = false := by
-      have h := hBridgeReleasedAlign slPre hPreEntry
-      rw [hLockPreReleasedFalse] at h
-      exact h
     -- Derive lockPost.stored.isReleased = false.
     have hLockPostReleasedFalse : (lockPost.stored).isReleased = false := by
       rw [hReleasedEq, hLockPreReleasedFalse]
@@ -873,10 +874,12 @@ inductive RustStep : RustState → RustState → Prop where
               ¬ pre.usedRvns (lockPost.stored).rvn ∧
               post.usedRvns (lockPost.stored).rvn ∧
               pre.items.dom (lockPre.stored).key ∧
-              -- Pre-state CAS witness incl. leaseToken (Phase 3 D).
+              -- Pre-state CAS witness incl. leaseToken (Phase 3 D) and
+              -- isReleased (E1 fix, 2026-04-19 later session).
               (∃ sl, pre.items (lockPre.stored).key = some sl ∧
                      sl.owner = (lockPre.stored).owner ∧
                      sl.rvn = (lockPre.stored).rvn ∧
+                     sl.isReleased = false ∧
                      sl.leaseToken = (lockPre.stored).leaseToken) ∧
               post.items.dom (lockPost.stored).key ∧
               post.items (lockPost.stored).key = some (lockPost.stored) ∧
@@ -953,25 +956,31 @@ the Verus ghost lease-token counter. Specifically:
    preservation claim is now a provable theorem derived from the
    contract alone.
 
-3. **Residual `heartbeat_bridge_inv` kept as a tighter axiom.** Two
-   refinement-layer invariants remain:
-    - (2) Stored-row `isReleased` matches the caller's view. The
-      Rust-side `update_if` CAS doesn't check `isReleased`, so this
-      is a trace invariant (no concurrent stale release on a held
-      key) that the induction carries; fixable at the Verus layer by
-      strengthening `update_if` to CAS on `isReleased` (the E1 fix —
-      see `docs/findings-for-paper.md`).
+3. **Residual `heartbeat_bridge_inv` kept as a tighter axiom.**
+
+   After the E1 fix (2026-04-19 later session), conjunct (2)
+   "stored-row `isReleased` aligned with caller's view" is ALSO a
+   provable theorem — the Verus-side `update_if` CAS was
+   strengthened to include `is_released=false`, and the heartbeat
+   contract's pre-state CAS witness now carries that conjunct. So
+   only one refinement-layer invariant remains:
+
     - (3) Principal believes itself leader. Corollary of Leslie's
       `MsgNetInv.holder_believes` plus `SimRelV2.network_clean`, but
       `MsgNetInv` isn't carried in `SimRelV2`; threaded as an axiom.
+      Fix-2 plan: add `believesLeader_coherence` as a new
+      `SimRelV2` field and prove it by induction.
 
 ### Axiom-count accounting
 
 * Before D: `rvn_fresh_matches_nextToken` + `heartbeat_bridge_inv`
   (with 3 conjuncts) = **2 axioms**, jointly inconsistent.
 * After D: `heartbeat_bridge_inv_residual` (with 2 conjuncts) =
-  **1 axiom**, consistent. Eliminated fresh-RVN + heartbeat-RVN
-  claims are provable theorems. -/
+  **1 axiom**, consistent.
+* After E1 fix (this session): `heartbeat_bridge_inv_residual` (with
+  1 conjunct — `believesLeader`) = **1 axiom** still, but leaner.
+  The `isReleased`-alignment conjunct was absorbed into the
+  strengthened heartbeat contract. -/
 
 /-- Bridge invariant consumed by `acquire_refines`: after a successful
     `acquire_nonblock`, the fresh item's `leaseToken` equals
@@ -1013,22 +1022,26 @@ theorem acquire_bridge_inv
   rw [hStamp]
   exact hSim.nextToken_counter
 
-/-- Residual bridge invariant consumed by `heartbeat_refines`. Carries
-    the two refinement-layer claims that remain axiomatic after
-    Phase 3 D:
+/-- Residual bridge invariant consumed by `heartbeat_refines`.
 
-    (2) stored-row `isReleased` matches the caller's view of the
-        pre-lock's `isReleased` — "no concurrent stale release on a
-        held key" invariant. Fixable by strengthening the Verus
-        `update_if` CAS to include `isReleased=false` (the E1 fix in
-        `docs/findings-for-paper.md`).
+    After the E1 fix landed (2026-04-19 later session), the only
+    remaining axiomatic claim is:
+
     (3) principal believes itself the leader — Leslie
         `MsgNetInv.holder_believes` transfer, out of scope for the
-        current `SimRelV2`.
+        pre-Fix-2 `SimRelV2`.
 
-    Phase 3 D eliminated the former conjunct (1) (`rvnToNat postRvn =
-    rvnToNat preRvn`) — now a provable theorem from the updated
-    heartbeat contract. -/
+    The former conjuncts are eliminated:
+
+    * (1) `rvnToNat postRvn = rvnToNat preRvn` — provable from the
+      Phase 3 D heartbeat contract (`(lockPost.stored).leaseToken =
+      (lockPre.stored).leaseToken`) + `SimRelV2.token_eq`'s switch
+      to `leaseToken`.
+    * (2) storage-row `isReleased` aligned with caller's view —
+      provable from the E1-fixed heartbeat contract: the
+      strengthened `update_if` CAS pins the pre-state row's
+      `is_released = false` and the contract's pre-state CAS
+      witness now carries that conjunct. -/
 axiom heartbeat_bridge_inv_residual
     {n : Nat} (hn : n ≥ 1)
     (rPre : RustState)
@@ -1037,8 +1050,6 @@ axiom heartbeat_bridge_inv_residual
     (mPre : MsgLeaseState n)
     (_hSim : SimRelV2 hn rPre mPre) :
     result = HeartbeatResult.ok →
-      (∀ sl, rPre.items (lockPre.stored).key = some sl →
-             sl.isReleased = (lockPre.stored).isReleased) ∧
       mPre.believesLeader (ownerToFinN n hn (lockPre.stored).owner) = true
 
 /-! ## Top theorem: trace induction

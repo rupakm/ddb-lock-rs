@@ -302,9 +302,19 @@ axiom heartbeat_contract
           -- `heartbeat.rs`'s `requires` clause. Load-bearing for the
           -- Lean proof that SimRelV2's `token_eq` / `nextToken_coherence`
           -- transfer across a heartbeat rotation without a bridge axiom.
+          --
+          -- E1 fix (2026-04-19 later session): the CAS witness also
+          -- includes `sl.isReleased = false`. Heartbeat is now wired to
+          -- `update_if(..., expect_is_released=false, ...)` in the Rust
+          -- protocol layer; the trait's strengthened ensures guarantee
+          -- `old(self).ghost_items()[new.key].is_released == false` on
+          -- `Ok(())`. This eliminates the refinement-layer invariant
+          -- `heartbeat_bridge_inv_residual` conjunct (2) (storage
+          -- `isReleased` alignment) — it's now a theorem-from-contract.
           (∃ sl, preStorage.items (preLock.stored).key = some sl ∧
                  sl.owner = (preLock.stored).owner ∧
                  sl.rvn = (preLock.stored).rvn ∧
+                 sl.isReleased = false ∧
                  sl.leaseToken = (preLock.stored).leaseToken) ∧
           -- Post-storage contains the new stored value at the same key.
           postStorage.items.dom (postLock.stored).key ∧
