@@ -319,6 +319,21 @@ theorem ddb_lock_rs_writes_serialized :
 | Prove Obligations 1–3 | 2–3 weeks | `lean-bridge/Refinement.lean` |
 | Tie the top theorem | 1–2 days | `ddb_lock_rs_writes_serialized` |
 
+### Phase 2 skeleton landed (2026-04-19)
+
+| Deliverable | Status | Location |
+|---|---|---|
+| `lean-bridge/` Lake package with its own `lakefile.lean` + `lean-toolchain`, depending on Leslie via `require leslie from ".." / ".." / "leslie"` | **LANDED** | `lean-bridge/lakefile.lean`, `lean-bridge/lean-toolchain` |
+| `VerusContracts.lean` — `acquire_contract`, `heartbeat_contract`, `release_contract` axioms stating the Verus `ensures` clauses | **LANDED** | `lean-bridge/DdbLockBridge/VerusContracts.lean` |
+| `SimRel.lean` — `SimRelV2`, `rustHolder`, `ownerToFinN`, `primaryKey`, `SimRelV2.no_msg_in_network` | **LANDED** | `lean-bridge/DdbLockBridge/SimRel.lean` |
+| `Refinement.lean` — `acquire_refines`, `heartbeat_refines`, `release_refines`, `ddb_lock_rs_refines_msg_lease_lock`, `ddb_lock_rs_writes_serialized` (skeletons with `sorry`) | **LANDED** | `lean-bridge/DdbLockBridge/Refinement.lean` |
+| `lake build` succeeds in `lean-bridge/`, sorries restricted to the five refinement obligations | **YES** | warnings line up 1:1 with theorem list |
+
+**Custom axioms introduced:** 33 total, split:
+  * 3 protocol-contract axioms (the ones §5 Tier 1 relies on).
+  * 30 structural axioms: 6 opaque types (LockKey/StoredLock/LockItem/Rvn/OwnerName/Instant) + 6 Nonempty witnesses + 7 struct-field projections + 5 for opaque options (AcquireOptions, ReleaseOptions + 3 field projections) + 3 conversion axioms (`ownerToFin`, `rvnToNat`, `rvnToNat_injective`) + 2 in SimRel (`primaryKey`, `ownerToFinN`).
+  * The 30 structural axioms are an artifact of leaving Rust struct types opaque. A Phase 3 discharge replaces them with concrete definitions imported from `lean-bridge/generated/GeneratedStandalone.lean` (where Verus has already emitted the struct lowerings) and the 3 protocol-contract axioms with the discharged theorems from the same file.
+
 **Total:** ~3.5–5.5 weeks for a first pass (down from ~4–7 weeks in v1). Savings come entirely from Phase 1 — no parallel Verus codebase, no `state_machine!` wrapper to write, no `vir_to_lean` friction. The simulation-relation proof on the Lean side is unchanged and remains the intellectual core.
 
 ## 8. Key risks
@@ -507,6 +522,21 @@ Three variants were evaluated:
 
 - **Resolution**: `lean-bridge/generated/` now holds the full Lean bridge output from `cargo verus verify -p ddb-lock-core-verify -- -V emit-lean=...`. Four Lean files (`GeneratedBridge`, `GeneratedStandalone`, `GeneratedVCs`, `GeneratedLeslieBridge`) + bridge-IR metadata. All 18 verified Verus functions lower to Lean `def`s (for `spec fn`) or `theorem ... := by sorry` (for exec-function ensures). Multi-MB `pre_poly.sst.vir` is gitignored.
 - **Downstream Phase 2+ work**: each `by sorry` is a discharged-by-Verus obligation restated in Lean; the refinement proof discharges them via `decide`/`simp`/`unfold` tactics plus importing Verus's Z3 witnesses. See `lean-bridge/README.md` for the regeneration command and the sorry-discharge strategy.
+
+#### D3. Phase 2 refinement-proof skeleton [LANDED 2026-04-19]
+
+- **Scope landed**: a stand-alone Lake package at `lean-bridge/` (lakefile at `lean-bridge/lakefile.lean`, toolchain at `lean-bridge/lean-toolchain`, depends on Leslie via `require leslie from ".." / ".." / "leslie"`). `lake build` succeeds; five `sorry`s remain — one per refinement obligation.
+- **Files**:
+  * `DdbLockBridge/VerusContracts.lean` — axiomatizes the three protocol contracts (`acquire_contract`, `heartbeat_contract`, `release_contract`), plus opaque Rust-side types and field projections.
+  * `DdbLockBridge/SimRel.lean` — `SimRelV2 : RustState → MsgLeaseState n → Prop` with `network_clean`, `holder_eq`, `token_eq`, `leaseActive_eq`. Helper conversions `ownerToFinN` / `rvnToNat`, and the `primaryKey` restriction (single-key refinement). Corollary `SimRelV2.no_msg_in_network` discharges the Leslie non-local gates.
+  * `DdbLockBridge/Refinement.lean` — `acquire_refines`, `heartbeat_refines`, `release_refines` skeletons with sorry proofs + rich TODO comments; `RustStep` inductive step relation; top-theorem skeletons `ddb_lock_rs_refines_msg_lease_lock` and `ddb_lock_rs_writes_serialized`.
+- **Current sorry inventory**: five — the three refinement obligations (Phase 2 continuation work) and the two top theorems (Phase 2 continuation + Phase 3 wiring into `MsgLeaseLock.msg_writes_serialized`). Each carries a multi-line TODO comment that names the next tactical move.
+- **Axiom budget**: 33 custom axioms — 3 protocol contracts + 30 structural (opaque types, Nonempty witnesses, field projections, opaque option types, conversions, primary-key singleton). Phase 3 replaces every structural axiom with concrete definitions imported from `lean-bridge/generated/GeneratedStandalone.lean` and replaces the 3 protocol contracts with the discharged theorems therein.
+- **Simplifications in this skeleton (each explicit in the files)**:
+  * `primaryKey : LockKey` fixes the refinement to a single distinguished key. Generalization to the full `ddb_lock_core::LockKey` domain is a family-of-simulations lift left for future work.
+  * `ownerToFinN` and `rvnToNat` are axiomatized (no concrete embedding yet). Phase 3 grounds them in a registered-principal table and a `Uuid → Nat` embedding.
+  * `RustStep` holds the contract as a `True` placeholder hypothesis (documented at each constructor) — closing this needs the refinement proofs to actually consume the `*_contract` axiom, which the `sorry` branches defer.
+  * `heartbeat_refines`'s Leslie step requires `token + 1 = nextToken` inside the `processHeartbeat` gate; this is not yet captured in `SimRelV2` and will need a strengthening (`nextToken` invariant) when the sorry is discharged.
 
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 
