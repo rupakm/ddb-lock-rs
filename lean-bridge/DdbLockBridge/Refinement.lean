@@ -50,7 +50,20 @@ theorem acquire_refines
     (opts : AcquireOptions) (result : AcquireResult)
     (mPre : MsgLeaseState n)
     (_hSim : SimRelV2 hn rPre mPre)
-    (_hCall : True) :  -- placeholder for `acquire_contract pre post owner now opts result`
+    -- Contract body: the hypothesis form available inside `RustStep.acquire`.
+    (_hCall :
+      (match result with
+        | .err => rPost.items = rPre.items
+        | .ok item =>
+            rPost.items.dom item.stored.key ∧
+            rPost.items item.stored.key = some item.stored ∧
+            item.stored.key = opts.key ∧
+            item.stored.owner = owner ∧
+            item.stored.isReleased = false ∧
+            item.acquiredAt = now ∧
+            ¬ rPre.usedRvns item.stored.rvn ∧
+            rPost.usedRvns item.stored.rvn) ∧
+      (∀ x, rPre.usedRvns x → rPost.usedRvns x)) :
     ∃ (mPost : MsgLeaseState n),
       Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
   -- TODO(Phase 2 continuation):
@@ -87,7 +100,26 @@ theorem heartbeat_refines
     (result : HeartbeatResult)
     (mPre : MsgLeaseState n)
     (_hSim : SimRelV2 hn rPre mPre)
-    (_hCall : True) :  -- placeholder for `heartbeat_contract`
+    -- Contract body: hypothesis form available inside `RustStep.heartbeat`.
+    (_hCall :
+      (match result with
+        | .err =>
+            rPost.items = rPre.items ∧ lockPost = lockPre
+        | .leaseExpired =>
+            lockPre.isExpiredSpec now ∧
+            rPost.items = rPre.items ∧
+            lockPost = lockPre
+        | .ok =>
+            (lockPost.stored).key = (lockPre.stored).key ∧
+            (lockPost.stored).owner = (lockPre.stored).owner ∧
+            (lockPost.stored).isReleased = (lockPre.stored).isReleased ∧
+            lockPost.acquiredAt = now ∧
+            ¬ rPre.usedRvns (lockPost.stored).rvn ∧
+            rPost.usedRvns (lockPost.stored).rvn ∧
+            rPre.items.dom (lockPre.stored).key ∧
+            rPost.items.dom (lockPost.stored).key ∧
+            rPost.items (lockPost.stored).key = some (lockPost.stored)) ∧
+      (∀ x, rPre.usedRvns x → rPost.usedRvns x)) :
     ∃ (mPost : MsgLeaseState n),
       Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
   -- TODO(Phase 2 continuation):
@@ -127,8 +159,22 @@ theorem release_refines
     (opts : ReleaseOptions)
     (result : ReleaseResult)
     (mPre : MsgLeaseState n)
-    (_hSim : SimRelV2 hn rPre mPre)
-    (_hCall : True) :  -- placeholder for `release_contract`
+    (hSim : SimRelV2 hn rPre mPre)
+    -- Contract body: hypothesis form available inside `RustStep.release`.
+    (hCall :
+      match result with
+      | .err => rPost.items = rPre.items
+      | .ok false =>
+          opts.bestEffort = true ∧ rPost.items = rPre.items
+      | .ok true =>
+          if opts.deleteOnRelease = true then
+            ¬ rPost.items.dom (lock.stored).key
+          else
+            rPost.items.dom (lock.stored).key ∧
+            (∃ sl, rPost.items (lock.stored).key = some sl ∧
+                   sl.isReleased = true ∧
+                   sl.owner = (lock.stored).owner ∧
+                   sl.rvn = (lock.stored).rvn)) :
     ∃ (mPost : MsgLeaseState n),
       Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
   -- TODO(Phase 2 continuation):
@@ -170,12 +216,32 @@ storage. We model it below as an inductive transition relation
 
 /-- One step of the Rust-side transition system: any of the three
     protocol functions fired with some input/output pair consistent
-    with its contract. -/
+    with its contract.
+
+    Each constructor carries the *body* of the corresponding contract
+    axiom (the `match r with …` clause) as a hypothesis. Semantically
+    this adds nothing — the axioms hold universally — but it gives the
+    per-call refinement proofs a named, destructure-ready hypothesis
+    without re-invoking the axiom at every call site. -/
 inductive RustStep : RustState → RustState → Prop where
   | acquire
       (pre post : RustState) (owner : OwnerName) (now : Instant)
       (opts : AcquireOptions) (r : AcquireResult)
-      (_ : True /- `acquire_contract pre post owner now opts r` -/) :
+      -- Contract body: the conjunction of ensures clauses for `acquire_nonblock`.
+      -- See `VerusContracts.acquire_contract` for the source mapping.
+      (hContract :
+        (match r with
+          | .err => post.items = pre.items
+          | .ok item =>
+              post.items.dom item.stored.key ∧
+              post.items item.stored.key = some item.stored ∧
+              item.stored.key = opts.key ∧
+              item.stored.owner = owner ∧
+              item.stored.isReleased = false ∧
+              item.acquiredAt = now ∧
+              ¬ pre.usedRvns item.stored.rvn ∧
+              post.usedRvns item.stored.rvn) ∧
+        (∀ x, pre.usedRvns x → post.usedRvns x)) :
       RustStep pre post
   | heartbeat
       (pre post : RustState)
@@ -183,14 +249,47 @@ inductive RustStep : RustState → RustState → Prop where
       (now : Instant)
       (opts : Option (Option (List Nat)))
       (r : HeartbeatResult)
-      (_ : True /- `heartbeat_contract pre post lockPre lockPost now opts r` -/) :
+      -- Contract body from `VerusContracts.heartbeat_contract`.
+      (hContract :
+        (match r with
+          | .err =>
+              post.items = pre.items ∧ lockPost = lockPre
+          | .leaseExpired =>
+              lockPre.isExpiredSpec now ∧
+              post.items = pre.items ∧
+              lockPost = lockPre
+          | .ok =>
+              (lockPost.stored).key = (lockPre.stored).key ∧
+              (lockPost.stored).owner = (lockPre.stored).owner ∧
+              (lockPost.stored).isReleased = (lockPre.stored).isReleased ∧
+              lockPost.acquiredAt = now ∧
+              ¬ pre.usedRvns (lockPost.stored).rvn ∧
+              post.usedRvns (lockPost.stored).rvn ∧
+              pre.items.dom (lockPre.stored).key ∧
+              post.items.dom (lockPost.stored).key ∧
+              post.items (lockPost.stored).key = some (lockPost.stored)) ∧
+        (∀ x, pre.usedRvns x → post.usedRvns x)) :
       RustStep pre post
   | release
       (pre post : RustState)
       (lock : LockItem)
       (opts : ReleaseOptions)
       (r : ReleaseResult)
-      (_ : True /- `release_contract pre post lock opts r` -/) :
+      -- Contract body from `VerusContracts.release_contract`.
+      (hContract :
+        match r with
+        | .err => post.items = pre.items
+        | .ok false =>
+            opts.bestEffort = true ∧ post.items = pre.items
+        | .ok true =>
+            if opts.deleteOnRelease = true then
+              ¬ post.items.dom (lock.stored).key
+            else
+              post.items.dom (lock.stored).key ∧
+              (∃ sl, post.items (lock.stored).key = some sl ∧
+                     sl.isReleased = true ∧
+                     sl.owner = (lock.stored).owner ∧
+                     sl.rvn = (lock.stored).rvn)) :
       RustStep pre post
 
 /-- Top theorem skeleton. Proves that every Rust trace admits a matching
