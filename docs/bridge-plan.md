@@ -412,13 +412,12 @@ All of these are structural migrations from prototype stand-ins to real `ddb-loc
 
 Each of these is a gap in the verified protocol body. Without closing these, the proof covers only a subset of real `ddb-lock-core::protocol` behavior.
 
-#### B1. Stale-detection poll loop in `acquire` [HIGH PRIORITY]
+#### B1. Stale-detection poll loop in `acquire` [SKELETON 2026-04-17; full closure deferred]
 
 - **Real code**: `crates/ddb-lock-core/src/protocol/acquire.rs:28-104` — `loop { match storage.get(&opts.key)? { … } }` with `observed: Option<(Rvn, Instant)>` state, `clock.sleep(opts.refresh_period)`, `deadline` check.
-- **Prototype coverage**: Prototype 06 validates the loop+match+continue shape on a toy stripped-down caller. Prototype 11 is non-blocking — stale detection entirely absent.
-- **What's missing**: loop invariant relating `observed` state to storage history. Proof that if a stale lock is detected, the subsequent `update_if` correctly steals without violating fencing. Proof that the timeout path leaves storage unchanged.
-- **Where done**: `verus-prototype/14_acquire_blocking.rs` (new), then integrated into `acquire` in Phase 1.6. Estimated: 1–2 weeks for the loop invariant alone.
-- **Soundness impact if deferred**: real `acquire` has two code paths (Case 3 with stale steal vs. Case 3 with poll) that are NOT covered by the prototypes. A bug there could violate V1/V3 on the stale-steal path.
+- **Skeleton landed**: `acquire_blocking` in `crates/ddb-lock-core-verify/src/protocol/acquire.rs`. Bounded-iteration loop (`decreases max_iters - iter`) delegating each attempt to `acquire_nonblock`. Discharges V3, V6, and V2 (via loop invariants `storage unchanged` and `old(gen).used@.subset_of(gen.used@)` + a bridging assert). Uses `VerifiedClock` for `clock.now()` and `clock.sleep()`.
+- **Remaining (full B1)**: stale-detection observation pattern. Real code tracks `observed: Option<(Rvn, Instant)>`: observe RVN at time t1, sleep, observe again at t2 > t1 + lease_ms; if same RVN, lock is stale → attempt `update_if` steal. The skeleton currently just retries; a stale-held Case-3 lock will NEVER succeed until its holder soft-releases or an external actor clears it.
+- **Soundness impact of remaining work**: without stale-detection, the verified code doesn't model the "steal an expired lease" path. A bug there in the real implementation (e.g. stealing with a fresh RVN instead of CAS against the observed one) would not be caught. V1/V3 are intact for the paths we DO model (Cases 1/2 and retry-on-race).
 
 #### B2. `clock.now()` + `Clock::sleep` modeling [CLOSED 2026-04-17]
 

@@ -14,6 +14,7 @@
 
 use vstd::prelude::*;
 
+use crate::clock::VerifiedClock;
 use crate::rvn::RvnGen;
 use crate::storage::{LockKey, LockItem, StoredLock, StorageError, VerifiedLockStorage};
 
@@ -146,6 +147,10 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
                      && gen.used@.contains(item.stored.rvn),
             Err(_) => true,
         },
+        // Gen grows monotonically on every path (Ok, any Err). This is
+        // what `acquire_blocking`'s loop invariant needs to stay intact
+        // across retries.
+        old(gen).used@.subset_of(gen.used@),
 {
     match storage.get(opts.key) {
         Err(e) => Err(AcquireError::Storage(e)),
@@ -184,8 +189,102 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
 
         Ok(Some(_)) => {
             // Case 3: held and not released. Non-blocking variant gives
-            // up; blocking variant (Phase 1.6) polls with stale detection.
+            // up; `acquire_blocking` below polls.
             Err(AcquireError::NotAvailable)
+        }
+    }
+}
+
+// ------------------------------------------------------------------------
+// B1 skeleton: bounded poll-loop acquire. Does NOT yet include
+// stale-detection steal-after-lease-expiry — that's a follow-up. Every
+// iteration does the same one-shot attempt as `acquire_nonblock`, so
+// Case 1 (absent) and Case 2 (soft-released) both succeed immediately;
+// Case 3 (held, not released) triggers a sleep+retry up to `max_iters`
+// iterations. If Case 3 persists, returns `Err(Timeout)`.
+//
+// Discharges V1/V3/V6 for the iterative path; V2 (freshness) via gen.
+// Stale-detection (steal a lease-expired Case-3 lock) is NOT covered yet
+// and is tracked in §12 B1 of bridge-plan.md as the remaining HIGH-priority
+// gap.
+// ------------------------------------------------------------------------
+
+/// Bounded-iteration blocking acquire. Sleeps `refresh_period_ns` between
+/// attempts; gives up after `max_iters` iterations. Delegates each attempt
+/// to `acquire_nonblock`, looping on `NotAvailable`.
+///
+/// Discharges V6 (safe failures). V3 (handle correctness) carries through
+/// because each attempt returns an item satisfying V3 on success. V2
+/// freshness relative to `old(gen)` requires bridging through the loop
+/// invariant — the assert below carries it.
+pub fn acquire_blocking<S: VerifiedLockStorage, C: VerifiedClock>(
+    storage: &mut S,
+    gen: &mut RvnGen,
+    clock: &mut C,
+    owner: u64,
+    opts: &AcquireOptions,
+    refresh_period_ns: u64,
+    max_iters: u64,
+) -> (r: Result<LockItem, AcquireError>)
+    ensures
+        // V6: on error, storage unchanged.
+        match r {
+            Err(_) => storage.ghost_items() == old(storage).ghost_items(),
+            Ok(_) => true,
+        },
+        // V3: on success, handle reflects post-storage + requested fields.
+        match r {
+            Ok(item) => storage.ghost_items().dom().contains(item.stored.key)
+                     && storage.ghost_items()[item.stored.key] == item.stored
+                     && item.stored.key == opts.key
+                     && item.stored.owner == owner
+                     && item.stored.lease_ms == opts.lease_ms
+                     && item.stored.is_released == false,
+            Err(_) => true,
+        },
+        // V2: on success, the returned RVN was never in gen's history at
+        // function entry (freshness across the full blocking acquire).
+        match r {
+            Ok(item) => !old(gen).used@.contains(item.stored.rvn)
+                     && gen.used@.contains(item.stored.rvn),
+            Err(_) => true,
+        },
+{
+    let mut iter: u64 = 0;
+    loop
+        invariant
+            // Storage is unchanged across loop iterations: every failed
+            // attempt (via acquire_nonblock's V6 ensures) leaves storage
+            // intact.
+            storage.ghost_items() == old(storage).ghost_items(),
+            // gen only grows monotonically; function-entry history ⊆ current.
+            old(gen).used@.subset_of(gen.used@),
+        decreases max_iters - iter,
+    {
+        if iter >= max_iters {
+            return Err(AcquireError::Timeout);
+        }
+
+        let now_ns = clock.now();
+        let ghost pre_nonblock_used = gen.used@;
+        match acquire_nonblock(storage, gen, owner, now_ns, opts) {
+            Ok(item) => {
+                // Bridge V2: acquire_nonblock gives us
+                //   !pre_nonblock_used.contains(item.stored.rvn)
+                // The loop invariant says old(gen).used@ ⊆ pre_nonblock_used.
+                // Therefore !old(gen).used@.contains(item.stored.rvn).
+                assert(!pre_nonblock_used.contains(item.stored.rvn));
+                assert(old(gen).used@.subset_of(pre_nonblock_used));
+                assert(!old(gen).used@.contains(item.stored.rvn));
+                return Ok(item);
+            }
+            Err(AcquireError::NotAvailable) => {
+                // Raced (Case 1/2 CCF) or held (Case 3). Retry.
+                iter = iter + 1;
+                clock.sleep(refresh_period_ns);
+                continue;
+            }
+            Err(e) => return Err(e),
         }
     }
 }
