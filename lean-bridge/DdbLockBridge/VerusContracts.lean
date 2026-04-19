@@ -1,0 +1,290 @@
+/-!
+# Verus protocol contracts, axiomatized for the refinement proof.
+
+This file restates the `ensures` clauses of the three Verus-verified
+protocol functions — `acquire_nonblock`, `heartbeat`, `release` — as Lean
+axioms. The axioms are the Tier-1 trust edge from `docs/bridge-plan.md`
+§5: we trust Verus + Z3 to have discharged the VCs that establish these
+contracts against the function bodies in
+`crates/ddb-lock-core-verify/src/protocol/*.rs`.
+
+Each axiom cites the source function it restates and the matching
+`ensures` clause lines. Phase 3 (§12 D2 downstream work) may later
+replace these axioms with the `theorem ... := by sorry` stubs in
+`lean-bridge/generated/GeneratedStandalone.lean` once those sorries are
+discharged. Until then, these three are trusted.
+
+### Abstract domain
+
+We model the Rust storage state as a finite map `LockKey → Option StoredLock`
+(matching `VerifiedLockStorage::ghost_items()` from the verify crate,
+which Verus materializes as a `Map<LockKey, StoredLock>`). Keys and values
+are opaque: the refinement proof never looks inside them, only at
+domain / lookup / field-level projections that the contract axioms
+mention. Same treatment for RVNs and owner names.
+-/
+
+namespace DdbLockBridge
+namespace VerusContracts
+
+/-! ## Opaque Rust-side value types
+
+Shadows of the types in `crates/ddb-lock-core-verify/src/storage.rs`
+declared inside `verus! { }`. They stay opaque at the Lean level — the
+refinement proof treats them as abstract data. We record a
+nonemptiness axiom for each (witness existence) so we can quantify.
+-/
+
+/-- Shadow of `ddb_lock_core_verify::storage::LockKey`. -/
+axiom LockKey : Type
+/-- Shadow of `ddb_lock_core_verify::storage::StoredLock`. -/
+axiom StoredLock : Type
+/-- Shadow of `ddb_lock_core_verify::storage::LockItem`. -/
+axiom LockItem : Type
+/-- Shadow of `uuid::Uuid`, used as the fencing-token `rvn`. -/
+axiom Rvn : Type
+/-- Shadow of `String` used for `owner` in the verify crate. -/
+axiom OwnerName : Type
+/-- Shadow of `std::time::Instant`. -/
+axiom Instant : Type
+
+axiom LockKey.nonempty : Nonempty LockKey
+axiom StoredLock.nonempty : Nonempty StoredLock
+axiom LockItem.nonempty : Nonempty LockItem
+axiom Rvn.nonempty : Nonempty Rvn
+axiom OwnerName.nonempty : Nonempty OwnerName
+axiom Instant.nonempty : Nonempty Instant
+
+attribute [instance] LockKey.nonempty StoredLock.nonempty LockItem.nonempty
+                     Rvn.nonempty OwnerName.nonempty Instant.nonempty
+
+/-! ## Field projections on `StoredLock` / `LockItem`
+
+Match the struct fields used by the Verus `ensures` clauses in
+`crates/ddb-lock-core-verify/src/storage.rs` (StoredLock: lines 64–72;
+LockItem: 114–118) and the protocol files.
+-/
+
+axiom StoredLock.key : StoredLock → LockKey
+axiom StoredLock.owner : StoredLock → OwnerName
+axiom StoredLock.rvn : StoredLock → Rvn
+axiom StoredLock.isReleased : StoredLock → Bool
+
+axiom LockItem.stored : LockItem → StoredLock
+axiom LockItem.acquiredAt : LockItem → Instant
+
+/-- Spec-level expiration predicate. Corresponds to
+    `LockItem::is_expired_spec` in `storage.rs:137`. -/
+axiom LockItem.isExpiredSpec : LockItem → Instant → Prop
+
+/-! ## Abstract storage map
+
+The Verus trait method `ghost_items()` returns a `Map<LockKey, StoredLock>`.
+In Lean we use the pointwise-`Option` model that matches `verusMapDom` /
+`verusMapIndex` from `lean-bridge/generated/GeneratedBridge.lean`: the
+domain predicate is `(m k).isSome`, lookup is `m k` (`some x` ⇒ present).
+-/
+
+abbrev StorageMap := LockKey → Option StoredLock
+
+def StorageMap.dom (m : StorageMap) (k : LockKey) : Prop := (m k).isSome = true
+
+/-! ## Rust-state snapshot
+
+The refinement relation (`SimRel_v2`) lives over the paired Rust/Leslie
+state. On the Rust side, we track:
+  * storage contents (`items`),
+  * the generator of fresh RVNs (`usedRvns`),
+  * the identity of the principal whose call is currently in flight
+    (§6: "RustState is enriched with 'which principal is currently
+    making a call' as a ghost parameter").
+-/
+
+structure RustState where
+  items : StorageMap
+  usedRvns : Rvn → Prop
+  -- Ghost: principal (caller) identity threaded through per-call reasoning.
+  -- Kept as `Nat` for now (principal indices in MsgLeaseLock are `Fin n`;
+  -- the conversion happens in `SimRel.lean`).
+  currentPrincipal : Nat
+
+/-! ## `acquire_nonblock` contract
+
+Mirror of
+`crates/ddb-lock-core-verify/src/protocol/acquire.rs::acquire_nonblock`,
+lines 89–153 (ensures 95–116). One-shot attempt: on `Ok(item)` the
+storage grows with a fresh entry at `item.stored.key`; on `Err(_)`
+storage is unchanged. `usedRvns` monotone in all cases; fresh RVN on
+`Ok` path.
+
+`AcquireResult` is either `Ok` carrying a `LockItem` or `Err` (we don't
+need to distinguish the error variants — `NotAvailable`, `Timeout`,
+`Storage _` — here; the refinement proof pattern-matches on `Ok` vs
+`Err` only).
+-/
+
+inductive AcquireResult
+  | ok (item : LockItem)
+  | err
+
+/-- Axiom form of the `ensures` block for `acquire_nonblock`.
+    Source: `crates/ddb-lock-core-verify/src/protocol/acquire.rs:89-116`.
+
+    Parameters:
+      * `pre`  : Rust state before the call,
+      * `post` : Rust state after the call,
+      * `owner`: the owner making the call (matches the `&String owner` param),
+      * `now`  : the `Instant` passed to the call,
+      * `opts` : the acquire options (treated opaquely; we pull `opts.key`
+                 out via `opts.key`),
+      * `r`    : the return value.
+
+    The axiom asserts: these two states together with the returned
+    result satisfy every `ensures` clause the verified function carries. -/
+axiom AcquireOptions : Type
+axiom AcquireOptions.key : AcquireOptions → LockKey
+axiom AcquireOptions.leaseDuration : AcquireOptions → Nat  -- opaque stand-in
+
+axiom acquire_contract
+    (pre post : RustState)
+    (owner : OwnerName)
+    (now : Instant)
+    (opts : AcquireOptions)
+    (r : AcquireResult) :
+    -- Ensures, lines 96-116 of acquire.rs:
+    --   * Err case: storage unchanged.
+    --   * Ok case: storage contains item.stored.key mapped to item.stored;
+    --              item.stored fields match opts + owner + now + fresh_rvn;
+    --              item.stored.is_released = false.
+    --   * Ok case: RVN freshness (!old(gen).used.contains(rvn) ∧ used.contains(rvn)).
+    --   * All cases: old(gen).used ⊆ gen.used.
+    (match r with
+      | .err => post.items = pre.items
+      | .ok item =>
+          post.items.dom item.stored.key ∧
+          post.items item.stored.key = some item.stored ∧
+          item.stored.key = opts.key ∧
+          item.stored.owner = owner ∧
+          item.stored.isReleased = false ∧
+          item.acquiredAt = now ∧
+          ¬ pre.usedRvns item.stored.rvn ∧
+          post.usedRvns item.stored.rvn) ∧
+    (∀ x, pre.usedRvns x → post.usedRvns x)
+
+/-! ## `heartbeat` contract
+
+Mirror of
+`crates/ddb-lock-core-verify/src/protocol/heartbeat.rs::heartbeat`,
+lines 42–123 (ensures 49–87). Preserves ownership, rotates RVN,
+requires pre-state `items[key].rvn == lock.rvn ∧ items[key].owner == lock.owner`.
+-/
+
+inductive HeartbeatResult
+  | ok
+  | leaseExpired
+  | err   -- OwnershipLost | Storage _
+
+/-- The `lock` parameter is `&mut LockItem`; we model it as a transition
+    over the lock value itself (`preLock → postLock`). -/
+axiom heartbeat_contract
+    (preStorage postStorage : RustState)
+    (preLock postLock : LockItem)
+    (now : Instant)
+    (optsNewData : Option (Option (List Nat)))  -- `Option<Option<Vec<u8>>>`, opaque
+    (r : HeartbeatResult) :
+    -- Source: heartbeat.rs:49-87.
+    (match r with
+      | .err =>
+          postStorage.items = preStorage.items ∧
+          postLock = preLock
+      | .leaseExpired =>
+          preLock.isExpiredSpec now ∧
+          postStorage.items = preStorage.items ∧
+          postLock = preLock
+      | .ok =>
+          -- V4: ownership preserved, RVN rotated, lease timestamp refreshed.
+          (postLock.stored).key = (preLock.stored).key ∧
+          (postLock.stored).owner = (preLock.stored).owner ∧
+          (postLock.stored).isReleased = (preLock.stored).isReleased ∧
+          postLock.acquiredAt = now ∧
+          -- RVN freshness.
+          ¬ preStorage.usedRvns (postLock.stored).rvn ∧
+          postStorage.usedRvns (postLock.stored).rvn ∧
+          -- Pre-storage witnessed the old row.
+          preStorage.items.dom (preLock.stored).key ∧
+          -- Post-storage contains the new stored value at the same key.
+          postStorage.items.dom (postLock.stored).key ∧
+          postStorage.items (postLock.stored).key = some (postLock.stored)) ∧
+    (∀ x, preStorage.usedRvns x → postStorage.usedRvns x)
+
+/-! ## `release` contract
+
+Mirror of
+`crates/ddb-lock-core-verify/src/protocol/release.rs::release`,
+lines 36–101 (ensures 41–70).
+
+`delete_on_release = true` ⇒ on `Ok(true)` the key is removed.
+`delete_on_release = false` ⇒ on `Ok(true)` the row is marked `is_released=true`,
+  keys + owner + rvn preserved.
+-/
+
+inductive ReleaseResult
+  | ok (didAct : Bool)  -- Ok(true) / Ok(false)
+  | err
+
+axiom ReleaseOptions : Type
+axiom ReleaseOptions.deleteOnRelease : ReleaseOptions → Bool
+axiom ReleaseOptions.bestEffort : ReleaseOptions → Bool
+
+axiom release_contract
+    (pre post : RustState)
+    (lock : LockItem)
+    (opts : ReleaseOptions)
+    (r : ReleaseResult) :
+    -- Source: release.rs:41-70.
+    match r with
+    | .err => post.items = pre.items
+    | .ok false =>
+        -- best-effort soft-failure: storage unchanged.
+        opts.bestEffort = true ∧ post.items = pre.items
+    | .ok true =>
+        if opts.deleteOnRelease = true then
+          -- V5 hard-delete: key removed.
+          ¬ post.items.dom (lock.stored).key
+        else
+          -- V5 soft-release: row marked `is_released=true`, owner+rvn preserved.
+          post.items.dom (lock.stored).key ∧
+          (∃ sl, post.items (lock.stored).key = some sl ∧
+                 sl.isReleased = true ∧
+                 sl.owner = (lock.stored).owner ∧
+                 sl.rvn = (lock.stored).rvn)
+
+/-! ## Conversion axioms
+
+Rust names (`OwnerName`, `Rvn`) are opaque here; the Leslie abstract
+model uses `Fin n` for principals and `Nat` for tokens. The `SimRel_v2`
+definition in `DdbLockBridge.SimRel` uses the two conversions below.
+They are **trusted**: `ownerToFin` needs an injection between the
+(unbounded) owner set and the `Fin n` principal space, and `rvnToNat`
+picks a representative `Nat` identity per `Rvn`. In Phase 3, these
+conversions should be grounded in a concrete `Uuid → Nat` embedding
+plus a registered-principal table. For the refinement skeleton they
+remain axioms.
+
+The `n` here is the `Nat` parameter of `MsgLeaseState n` in
+`/Users/rupak/Code/tla/leslie/Leslie/Examples/MsgLeaseLock.lean`.
+-/
+
+/-- Map an opaque `OwnerName` to a Leslie principal index.
+    Depends on an upper bound `n` coming from the Leslie abstract state. -/
+axiom ownerToFin : (n : Nat) → OwnerName → Fin (n + 1)
+/-- Map an opaque `Rvn` (UUID) to an integer token identity. -/
+axiom rvnToNat : Rvn → Nat
+
+/-- `rvnToNat` is injective. Without injectivity, distinct RVNs could
+    collapse and the Leslie token-freshness claim would be weaker than
+    the Verus RVN-freshness claim. -/
+axiom rvnToNat_injective : Function.Injective rvnToNat
+
+end VerusContracts
+end DdbLockBridge
