@@ -46,9 +46,26 @@ pub fn heartbeat<S: VerifiedLockStorage>(
     now: Instant,
     opts: &HeartbeatOptions,
 ) -> (r: Result<(), HeartbeatError>)
+    // Protocol-level precondition: whenever the caller's `lock` handle
+    // corresponds to a row currently present in storage (same key, rvn,
+    // owner), the lock's `lease_token` stamp equals the stored row's
+    // stamp. This is an ambient client-layer invariant — any `LockItem`
+    // returned by a successful `acquire_nonblock` or `heartbeat` call on
+    // this same storage has a stamp that matches the storage entry by
+    // construction (the two are stamped from the same counter value in
+    // the same transaction). The refinement-layer induction maintains it
+    // across the top theorem.
+    requires
+        old(storage).ghost_items().dom().contains(old(lock).stored.key)
+          && old(storage).ghost_items()[old(lock).stored.key].rvn == old(lock).stored.rvn
+          && old(storage).ghost_items()[old(lock).stored.key].owner == old(lock).stored.owner
+        ==> old(storage).ghost_items()[old(lock).stored.key].lease_token
+            == old(lock).stored.lease_token,
     ensures
         match r {
-            Err(_) => storage.ghost_items() == old(storage).ghost_items(),
+            Err(_) => storage.ghost_items() == old(storage).ghost_items()
+                   && storage.ghost_next_lease_token()
+                      == old(storage).ghost_next_lease_token(),
             Ok(()) => true,
         },
         match r {
@@ -67,7 +84,14 @@ pub fn heartbeat<S: VerifiedLockStorage>(
                    && lock.stored.is_released == old(lock).stored.is_released
                    && option_vec_u8_eq(lock.stored.data,
                         apply_new_data_choice(old(lock).stored.data, opts.new_data))
-                   && lock.acquired_at == now,
+                   && lock.acquired_at == now
+                   // Ghost counter & lease_token stamp preservation
+                   // (Phase 3 soundness fix). Heartbeat rotates the RVN but
+                   // does NOT bump the counter; the outgoing lock's
+                   // lease_token equals the pre-call lock's lease_token.
+                   && lock.stored.lease_token == old(lock).stored.lease_token
+                   && storage.ghost_next_lease_token()
+                      == old(storage).ghost_next_lease_token(),
             Err(_) => stored_lock_eq(lock.stored, old(lock).stored)
                    && lock.acquired_at == old(lock).acquired_at,
         },
@@ -81,7 +105,14 @@ pub fn heartbeat<S: VerifiedLockStorage>(
                   && stored_lock_eq(storage.ghost_items()[lock.stored.key], lock.stored)
                   && old(storage).ghost_items().dom().contains(old(lock).stored.key)
                   && old(storage).ghost_items()[old(lock).stored.key].rvn == old(lock).stored.rvn
-                  && old(storage).ghost_items()[old(lock).stored.key].owner == old(lock).stored.owner,
+                  && old(storage).ghost_items()[old(lock).stored.key].owner == old(lock).stored.owner
+                  // Ghost counter: the pre-state row's lease_token equals
+                  // the caller's pre-lock's lease_token. This is the trait-
+                  // level CAS witness that lets the Lean refinement prove
+                  // `SimRelV2.token_eq` / `nextToken_coherence` across a
+                  // heartbeat rotation without needing a bridge axiom.
+                  && old(storage).ghost_items()[old(lock).stored.key].lease_token
+                     == old(lock).stored.lease_token,
             Err(_) => true,
         },
 {
@@ -107,9 +138,20 @@ pub fn heartbeat<S: VerifiedLockStorage>(
         lease_duration: lock.stored.lease_duration,
         data: new_data,
         is_released: lock.stored.is_released,
+        // Preserve the lease_token stamp across the rotation. This is
+        // the Phase 3 soundness hinge: because heartbeat does NOT bump
+        // the ghost counter, stamping the new row with the incoming
+        // lock's lease_token keeps the stored row's Leslie-side token
+        // stable under the rotation.
+        lease_token: lock.stored.lease_token,
     };
 
-    match storage.update_if(&lock.stored.rvn, &lock.stored.owner, &new_stored) {
+    match storage.update_if(
+        &lock.stored.rvn,
+        &lock.stored.owner,
+        &new_stored,
+        Ghost(false),
+    ) {
         Ok(()) => {
             lock.stored = new_stored;
             lock.acquired_at = now;

@@ -38,10 +38,24 @@ pub fn release<S: VerifiedLockStorage>(
     lock: &LockItem,
     opts: &ReleaseOptions,
 ) -> (r: Result<bool, ReleaseError>)
+    // Protocol-level precondition (same as heartbeat): the lock handle's
+    // `lease_token` stamp agrees with the storage row's stamp whenever
+    // the CAS would succeed. Maintained ambiently by the client layer
+    // (any `LockItem` returned by `acquire` or `heartbeat` on this
+    // storage carries a matching stamp by construction).
+    requires
+        old(storage).ghost_items().dom().contains(lock.stored.key)
+          && old(storage).ghost_items()[lock.stored.key].rvn == lock.stored.rvn
+          && old(storage).ghost_items()[lock.stored.key].owner == lock.stored.owner
+        ==> old(storage).ghost_items()[lock.stored.key].lease_token
+            == lock.stored.lease_token,
     ensures
         match r {
-            Err(_) => storage.ghost_items() == old(storage).ghost_items(),
-            Ok(_) => true,
+            Err(_) => storage.ghost_items() == old(storage).ghost_items()
+                   && storage.ghost_next_lease_token()
+                      == old(storage).ghost_next_lease_token(),
+            Ok(_) => storage.ghost_next_lease_token()
+                      == old(storage).ghost_next_lease_token(),
         },
 
         // V5 hard-delete: Ok(true) + delete=true → entry removed.
@@ -83,8 +97,16 @@ pub fn release<S: VerifiedLockStorage>(
             lease_duration: lock.stored.lease_duration,
             data: new_data,
             is_released: true,
+            // Soft-release preserves the incoming lease_token stamp; the
+            // ghost counter is unchanged (update_if with takeover=false).
+            lease_token: lock.stored.lease_token,
         };
-        storage.update_if(&lock.stored.rvn, &lock.stored.owner, &new_stored)
+        storage.update_if(
+            &lock.stored.rvn,
+            &lock.stored.owner,
+            &new_stored,
+            Ghost(false),
+        )
     };
 
     match outcome {

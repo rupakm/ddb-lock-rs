@@ -70,6 +70,10 @@ fn verify_stored_to_real(s: &StoredLock) -> real::StoredLock {
     }
 }
 
+// `lease_token: Ghost<nat>` has no runtime representation; the real
+// DynamoDB row doesn't carry it. We use `Ghost::assume_new` (the erased
+// constructor available outside `verus! { }`) and rely on the verify-side
+// trait ensures to pin the stamp's abstract value through proof updates.
 fn real_stored_to_verify(s: &real::StoredLock) -> StoredLock {
     StoredLock {
         key: real_lock_key_to_verify(&s.key),
@@ -78,6 +82,7 @@ fn real_stored_to_verify(s: &real::StoredLock) -> StoredLock {
         lease_duration: s.lease_duration,
         data: s.data.clone(),
         is_released: s.is_released,
+        lease_token: Ghost::assume_new(),
     }
 }
 
@@ -118,6 +123,12 @@ impl VerifiedLockStorage for VerifiedDynamoDbStorage {
     /// call; it only knows what the trait ensures stipulate.
     uninterp spec fn ghost_items(&self) -> Map<LockKey, StoredLock>;
 
+    /// Uninterpreted ghost counter for the lease-token stamp. Like
+    /// `ghost_items`, the body of each mutating method is
+    /// `external_body` — the trait ensures are the axiomatized contract
+    /// and the DynamoDB API docs are the trust edge.
+    uninterp spec fn ghost_next_lease_token(&self) -> nat;
+
     #[verifier::external_body]
     fn get(&self, key: &LockKey) -> (r: Result<Option<StoredLock>, StorageError>)
     {
@@ -142,6 +153,7 @@ impl VerifiedLockStorage for VerifiedDynamoDbStorage {
         expect_rvn: &uuid::Uuid,
         expect_owner: &String,
         new: &StoredLock,
+        _takeover: Ghost<bool>,
     ) -> (r: Result<(), StorageError>)
     {
         let real_rvn = real::Rvn(*expect_rvn);

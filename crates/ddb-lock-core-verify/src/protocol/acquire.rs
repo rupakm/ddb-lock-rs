@@ -33,12 +33,15 @@ pub struct AcquireOptions {
     pub replace_data: bool,
 }
 
-/// Build a fresh `StoredLock` for Case-1 (install).
+/// Build a fresh `StoredLock` for Case-1 (install). The `lease_token`
+/// ghost stamp is passed in so the caller can bind it to the storage's
+/// pre-call `ghost_next_lease_token` at the protocol layer.
 pub fn build_new(
     key: &LockKey,
     owner: &String,
     fresh_rvn: Uuid,
     opts: &AcquireOptions,
+    lease_token: Ghost<nat>,
 ) -> (r: StoredLock)
     ensures
         r.key == *key,
@@ -47,6 +50,7 @@ pub fn build_new(
         r.lease_duration == opts.lease_duration,
         option_vec_u8_eq(r.data, opts.data),
         r.is_released == false,
+        r.lease_token == lease_token,
 {
     StoredLock {
         key: key.clone(),
@@ -55,16 +59,19 @@ pub fn build_new(
         lease_duration: opts.lease_duration,
         data: opts.data.clone(),
         is_released: false,
+        lease_token,
     }
 }
 
 /// Build a `StoredLock` for Case-2 (takeover). Uses `opts.data` if
 /// `replace_data=true`, otherwise `existing.data`. Mirrors `acquire.rs:113-134`.
+/// The `lease_token` ghost stamp is passed in (same role as `build_new`).
 pub fn build_takeover(
     owner: &String,
     fresh_rvn: Uuid,
     existing: &StoredLock,
     opts: &AcquireOptions,
+    lease_token: Ghost<nat>,
 ) -> (r: StoredLock)
     ensures
         r.key == opts.key,
@@ -73,6 +80,7 @@ pub fn build_takeover(
         r.lease_duration == opts.lease_duration,
         option_vec_u8_eq(r.data, if opts.replace_data { opts.data } else { existing.data }),
         r.is_released == false,
+        r.lease_token == lease_token,
 {
     let data = if opts.replace_data { opts.data.clone() } else { existing.data.clone() };
     StoredLock {
@@ -82,6 +90,7 @@ pub fn build_takeover(
         lease_duration: opts.lease_duration,
         data,
         is_released: false,
+        lease_token,
     }
 }
 
@@ -95,7 +104,9 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
 ) -> (r: Result<LockItem, AcquireError>)
     ensures
         match r {
-            Err(_) => storage.ghost_items() == old(storage).ghost_items(),
+            Err(_) => storage.ghost_items() == old(storage).ghost_items()
+                   && storage.ghost_next_lease_token()
+                      == old(storage).ghost_next_lease_token(),
             Ok(_) => true,
         },
         match r {
@@ -105,7 +116,13 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
                      && item.stored.owner == *owner
                      && item.stored.lease_duration == opts.lease_duration
                      && item.stored.is_released == false
-                     && item.acquired_at == now,
+                     && item.acquired_at == now
+                     // Ghost counter: new row carries the pre-call counter
+                     // as its lease_token stamp, and the counter bumps by one.
+                     && item.stored.lease_token@
+                        == old(storage).ghost_next_lease_token()
+                     && storage.ghost_next_lease_token()
+                        == old(storage).ghost_next_lease_token() + 1,
             Err(_) => true,
         },
         match r {
@@ -120,7 +137,8 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
 
         Ok(None) => {
             let fresh_rvn = gen.fresh();
-            let new_lock = build_new(&opts.key, owner, fresh_rvn, opts);
+            let lease_token: Ghost<nat> = Ghost(storage.ghost_next_lease_token());
+            let new_lock = build_new(&opts.key, owner, fresh_rvn, opts, lease_token);
             match storage.put_if_absent(&new_lock) {
                 Ok(()) => Ok(LockItem {
                     stored: new_lock,
@@ -135,8 +153,14 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
 
         Ok(Some(existing)) if existing.is_released => {
             let fresh_rvn = gen.fresh();
-            let new_lock = build_takeover(owner, fresh_rvn, &existing, opts);
-            match storage.update_if(&existing.rvn, &existing.owner, &new_lock) {
+            let lease_token: Ghost<nat> = Ghost(storage.ghost_next_lease_token());
+            let new_lock = build_takeover(owner, fresh_rvn, &existing, opts, lease_token);
+            match storage.update_if(
+                &existing.rvn,
+                &existing.owner,
+                &new_lock,
+                Ghost(true),
+            ) {
                 Ok(()) => Ok(LockItem {
                     stored: new_lock,
                     acquired_at: now,
@@ -164,7 +188,9 @@ pub fn acquire_blocking<S: VerifiedLockStorage, C: VerifiedClock>(
 ) -> (r: Result<LockItem, AcquireError>)
     ensures
         match r {
-            Err(_) => storage.ghost_items() == old(storage).ghost_items(),
+            Err(_) => storage.ghost_items() == old(storage).ghost_items()
+                   && storage.ghost_next_lease_token()
+                      == old(storage).ghost_next_lease_token(),
             Ok(_) => true,
         },
         match r {
@@ -186,6 +212,8 @@ pub fn acquire_blocking<S: VerifiedLockStorage, C: VerifiedClock>(
     loop
         invariant
             storage.ghost_items() == old(storage).ghost_items(),
+            storage.ghost_next_lease_token()
+                == old(storage).ghost_next_lease_token(),
             old(gen).used@.subset_of(gen.used@),
         decreases max_iters - iter,
     {
