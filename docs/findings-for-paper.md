@@ -11,7 +11,7 @@ completion (commit `686d4ab`).
 |---|---|---|---|---|
 | F1 | `hold_lock_on_service_unavailable=false` inoperative | Rust client | Track A code review (pre-Verus) | Fixed in Rust before Verus work started |
 | F2 | Java version has same class as F1, in worse form (no self-eviction path at all) | Java parity | Same review | Documented; not fixed (upstream) |
-| E1 | `update_if` CAS checks rvn+owner only, not `is_released`; stale handle can resurrect soft-released lock | Rust protocol | Phase 2 refinement proof (heartbeat_refines discharge) | Not reachable via `LockClient`; reachable via direct `protocol::` use. Currently handled as Phase 2 refinement-layer invariant; code fix pending |
+| E1 | `update_if` CAS checks rvn+owner only, not `is_released`; stale handle can resurrect soft-released lock | Rust protocol | Phase 2 refinement proof (heartbeat_refines discharge) | **Fixed in commit `3b201b1`** (storage-adapter CAS strengthening, both MemStorage + DynamoDbStorage). Refinement-layer axiom for the same claim dropped in commits `460e1e4` + `c19510d`. |
 | T1 | `cargo verus verify` doesn't forward `--features` to `cargo metadata` | Verus tooling | Phase 1.8 integration attempt | Worked around via sibling-crate pattern; upstream fix trivial |
 
 ## F1 — `hold_lock_on_service_unavailable=false` inoperative
@@ -37,7 +37,12 @@ in PLAN.md; not fixed (Java is upstream, out of our modification scope).
 **Paper angle**: the Rust port caught the bug that the Java original shipped
 with. A useful data point for "why port to a verification-friendly language."
 
-## E1 — heartbeat can resurrect a soft-released lock
+## E1 — heartbeat can resurrect a soft-released lock  **[FIXED — commit `3b201b1`]**
+
+**Status**: eliminated in commit `3b201b1` (Rust + Verus layer CAS
+strengthening) and the matching refinement-layer axiom was dropped
+entirely across commits `460e1e4` + `c19510d`. Historical write-up
+below retained for paper-drafting purposes.
 
 **Where**: `ddb-lock-core/src/protocol/heartbeat.rs:27` has a local guard:
 ```rust
@@ -93,6 +98,18 @@ handle.
    `pub`, force use via `LockClient`.
 
 Option (1) is cheapest and least invasive. Preserves the public API.
+
+**Fix landed (commit `3b201b1`)**: option (1) taken. `LockStorage::update_if`
+grew an `expect_is_released: bool` parameter; heartbeat and soft-release pass
+`false`, acquire's soft-released-takeover path passes `true`. MemStorage
+implements the extra check directly; DynamoDbStorage uses two new
+`ConditionExpression` variants (`PK_EXISTS_RVN_OWNER_ACTIVE` requiring
+`attribute_not_exists(#released)`, `PK_EXISTS_RVN_OWNER_RELEASED` requiring
+`#released = "1"`). Added a regression test
+`update_if_rejects_soft_released_when_expecting_active` in
+`ddb-lock-memory/src/storage.rs`. `cargo test --workspace` still passes (48
+tests, up from 47). `cargo verus verify -p ddb-lock-core-verify` still
+reports `18 verified, 0 errors`.
 
 **Paper angle**: the refinement proof's `heartbeat_refines` obligation forced
 us to articulate the precondition under which heartbeat's post-state is
@@ -156,15 +173,17 @@ proof obligation made the gap visible.
     `rvnToNat sl.rvn` to the new `sl.leaseToken` field projection).
   - `SoundnessCheck.lean` retained as a regression test; now fails to
     compile (desired).
-- **2 residual refinement-layer axioms**: the single remaining
-  `heartbeat_bridge_inv_residual` carries two conjuncts that remain
-  axiomatic:
-  - Stored-row `isReleased` aligned with caller's view — fixable at the
-    Verus layer by the E1 CAS-on-isReleased strengthening (see E1
-    below; that is both a Rust bug fix and a proof-side axiom
-    elimination).
-  - `believesLeader` — Leslie `MsgNetInv.holder_believes` transfer;
-    future SimRelV2 augmentation.
+- **Zero residual refinement-layer bridge axioms** (after commits
+  `3b201b1` + `460e1e4` + `c19510d`). The former
+  `heartbeat_bridge_inv_residual` axiom has been eliminated entirely:
+  - Stored-row `isReleased` aligned with caller's view — now a
+    theorem-from-contract via the E1 CAS-on-isReleased strengthening
+    landed in `3b201b1`.
+  - `believesLeader` — now a theorem-from-SimRel via the new
+    `SimRelV2.believesLeader_coherence` field introduced in `c19510d`;
+    preservation is discharged at each of the three per-call refinement
+    obligations plus the initial state (`rustHolder = none` is
+    vacuously true).
 - **`acquire_bridge_inv` is a grounded THEOREM** (Phase 3 D delivery,
   strengthening Phase 3's earlier partial grounding). Derived directly
   from the updated acquire contract + `SimRelV2.nextToken_counter`.
@@ -179,23 +198,27 @@ proof obligation made the gap visible.
 - **Client layer above the cut**. `msg_writes_serialized` transfers to the
   protocol layer, not the threaded `LockClient`. The client is a scheduler of
   protocol calls; per-call correctness is what the refinement establishes.
-- **1 bridge-level refinement axiom** at the Lean layer after Phase 3 D:
-  `heartbeat_bridge_inv_residual` (2 conjuncts — isReleased alignment and
-  believesLeader transfer; see above). Both admit further fixes (E1
-  at the Verus layer for the first; SimRelV2 augmentation for the
-  second). `acquire_bridge_inv` is a theorem.
+- **Zero bridge-level refinement axioms** at the Lean layer after the
+  E1 + Fix 2 landing (commits `3b201b1`, `460e1e4`, `c19510d`). The
+  former `heartbeat_bridge_inv_residual` axiom is deleted entirely;
+  both its conjuncts are now theorems (contract-strengthening for
+  `isReleased`-alignment, `SimRelV2.believesLeader_coherence` for
+  the leader claim). `acquire_bridge_inv` is also a theorem.
 - **~21 structural opaque-type axioms** at the Lean layer (includes the
   new `StoredLock.leaseToken` field projection — the Lean-side mirror
   of the Verus ghost counter stamp). Phase 3+ may replace them with
   concrete imports from `lean-bridge/generated/`. See
   `docs/axiom-inventory.md` for a categorized breakdown.
 - **Total axiom count** at the top theorem (`#print axioms
-  ddb_lock_rs_writes_serialized`): **25** (down from 26 at Phase 3;
-  down from 26 + jointly inconsistent pair at Phase 3). Phase 3 D
-  eliminated one bridge axiom (`rvn_fresh_matches_nextToken`) and
+  ddb_lock_rs_writes_serialized`): **24** (down from 25 after the
+  E1 + Fix 2 landing; down from 26 at Phase 3; down from 26 + jointly
+  inconsistent pair at Phase 3). The E1 fix + Fix 2 eliminated the
+  residual `heartbeat_bridge_inv_residual` axiom wholesale;
+  Phase 3 D earlier eliminated `rvn_fresh_matches_nextToken` and
   three type-conversion axioms (`rvnToNat`, `rvnToNat_injective`,
   `ownerToFin`) while adding one field projection
-  (`StoredLock.leaseToken`) — net -3 axioms, consistent.
+  (`StoredLock.leaseToken`) — net -4 axioms from Phase 3, all
+  consistent.
 
 ## Session commit arc (for the methodology section)
 

@@ -616,9 +616,56 @@ Three variants were evaluated:
   * 0 `rvn_fresh_matches_nextToken` — eliminated.
   * ~21 structural opaque-type / field-projection / conversion axioms (+ new `StoredLock.leaseToken`, -2 rvnToNat-ish axioms that are no longer transitively depended upon).
   * 3 protocol-contract axioms in `VerusContracts.lean` — still present but not transitively consumed by the top theorem.
-- **What remains axiomatic in the bridge layer**:
-  * `heartbeat_bridge_inv_residual` conjunct (2) — "stored-row `isReleased` matches caller's view." Fixable at Verus layer by strengthening `update_if` CAS to include `isReleased=false` (the E1 fix documented in `findings-for-paper.md`). Deferred — this is both a soundness fix (to eliminate the axiom) and a real Rust bug fix.
-  * `heartbeat_bridge_inv_residual` conjunct (3) — "principal believes itself leader." Corollary of Leslie's `MsgNetInv.holder_believes` transferred into `SimRelV2`. Future-work design choice: add `believesLeader` coherence as a 7th `SimRelV2` field and prove it by induction.
+- **What remains axiomatic in the bridge layer** (after Phase 3 D — updated by D3.3 below):
+  * ~~`heartbeat_bridge_inv_residual` conjunct (2)~~ — **ELIMINATED in D3.3** (E1 fix commit `3b201b1` + Lean contract-strengthening commit `460e1e4`).
+  * ~~`heartbeat_bridge_inv_residual` conjunct (3)~~ — **ELIMINATED in D3.3** (Fix 2, `SimRelV2.believesLeader_coherence`, commit `c19510d`).
+
+#### D3.3. E1 fix + Fix 2: residual bridge axiom eliminated [2026-04-19 later session]
+
+- **Scope landed**: eliminate the last refinement-layer bridge axiom
+  (`heartbeat_bridge_inv_residual`) by (1) fixing the real Rust E1
+  race at the storage-adapter layer and mirroring the fix in the
+  Verus trait, then (2) adding a new `SimRelV2` field that captures
+  the `believesLeader` invariant directly. After this pass,
+  `#print axioms ddb_lock_rs_writes_serialized` lists **24 axioms**
+  (down from 25), with zero refinement-layer bridge axioms.
+- **Commits** (sequential, per task plan):
+  * `3b201b1` — Rust + Verus: strengthen `update_if` CAS to include
+    `is_released`. New `expect_is_released: bool` parameter on the
+    real `LockStorage` trait and on the Verus shadow. Heartbeat and
+    soft-release pass `false`; acquire's takeover path passes
+    `true`. MemStorage adds the runtime check; DynamoDbStorage uses
+    two new ConditionExpressions (`..._ACTIVE` requiring
+    `attribute_not_exists(#released)`; `..._RELEASED` requiring
+    `#released = "1"`). Verus trait's `takeover: Ghost<bool>` is
+    promoted to the runtime `expect_is_released: bool`. New
+    regression test `update_if_rejects_soft_released_when_expecting_active`
+    in `ddb-lock-memory/src/storage.rs`. `cargo verus verify`: 18
+    verified, 0 errors. `cargo test --workspace`: 48 passed.
+  * `460e1e4` — Lean-side contract strengthening.
+    `heartbeat_contract`'s Ok-branch pre-state CAS witness gains
+    `sl.isReleased = false`. `heartbeat_refines`'s `hBridge` loses
+    conjunct (2) (now derived from contract); the `heartbeat_bridge_inv_residual`
+    axiom body shrinks to just the `believesLeader` claim.
+  * `c19510d` — Lean-side Fix 2: `SimRelV2` grows a 7th field
+    `believesLeader_coherence`, preserved at each of the three
+    per-call refinement obligations + initial state. The
+    `heartbeat_refines` `hBridge` parameter is dropped entirely;
+    the `believesLeader` fact is now derived from `hSim`. The
+    `heartbeat_bridge_inv_residual` axiom is DELETED wholesale.
+- **Axiom budget after D3.3**:
+  * **25 → 24 axioms** at `#print axioms`.
+  * 3 standard Lean (`propext`, `Classical.choice`, `Quot.sound`).
+  * **0 bridge axioms** — both historic ones now theorems.
+  * 0 `acquire_bridge_inv` — theorem (unchanged from Phase 3 D).
+  * ~21 structural opaque-type / field-projection / conversion axioms (unchanged).
+  * 3 protocol-contract axioms in `VerusContracts.lean` — still present but not transitively consumed by the top theorem.
+- **What remains axiomatic in the bridge layer**: nothing
+  refinement-specific. The only axioms that remain are structural
+  (opaque types, field projections, `primaryKey`, `ownerToFinN`)
+  and the three protocol-contract axioms (all Verus+Z3-discharged).
+  `SoundnessCheck.lean` still fails to compile — now a proof-carrying
+  regression test locking down the consistency of the updated set.
 
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 
