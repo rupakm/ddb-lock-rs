@@ -150,13 +150,14 @@ fn do_update_if(
     vms: &VerifiedMemStorage,
     expect_rvn: &uuid::Uuid,
     expect_owner: &String,
+    expect_is_released: bool,
     new: &StoredLock,
 ) -> Result<(), StorageError> {
     let real_rvn = real::Rvn(*expect_rvn);
     let real_owner = real::OwnerName(expect_owner.clone());
     let real_new = verify_stored_to_real(new);
     vms.inner
-        .update_if(&real_rvn, &real_owner, &real_new)
+        .update_if(&real_rvn, &real_owner, expect_is_released, &real_new)
         .map_err(real_err_to_verify)
 }
 
@@ -268,16 +269,25 @@ pub assume_specification [do_update_if](
     vms: &VerifiedMemStorage,
     expect_rvn: &uuid::Uuid,
     expect_owner: &String,
+    expect_is_released: bool,
     new: &StoredLock,
 ) -> (r: Result<(), StorageError>)
+    // E1 fix: `Ok(())` now additionally witnesses
+    // `vms.items@[new.key].is_released == expect_is_released` — the
+    // strengthened `MemStorage::update_if` CAS in
+    // `ddb-lock-memory/src/storage.rs` rejects on mismatch. Reviewers
+    // audit this ensures against the 3-line helper body plus the
+    // strengthened real impl.
     ensures match r {
         Ok(()) => vms.items@.dom().contains(new.key)
                && vms.items@[new.key].rvn == *expect_rvn
-               && vms.items@[new.key].owner == *expect_owner,
+               && vms.items@[new.key].owner == *expect_owner
+               && vms.items@[new.key].is_released == expect_is_released,
         Err(StorageError::ConditionalCheckFailed) =>
             !vms.items@.dom().contains(new.key)
             || vms.items@[new.key].rvn != *expect_rvn
-            || vms.items@[new.key].owner != *expect_owner,
+            || vms.items@[new.key].owner != *expect_owner
+            || vms.items@[new.key].is_released != expect_is_released,
         Err(_) => true,
     };
 
@@ -331,18 +341,24 @@ impl VerifiedLockStorage for VerifiedMemStorage {
         &mut self,
         expect_rvn: &uuid::Uuid,
         expect_owner: &String,
+        expect_is_released: bool,
         new: &StoredLock,
-        takeover: Ghost<bool>,
     ) -> (r: Result<(), StorageError>) {
         // Trait `requires` encodes the takeover-vs-preserve dichotomy:
-        //   takeover=true  ⇒ new.lease_token@ == old(self).counter (acquire)
-        //   takeover=false ⇒ new.lease_token@ == old(self).items[new.key].lease_token@
-        //                    whenever the key is present (heartbeat / soft-release)
-        match do_update_if(self, expect_rvn, expect_owner, new) {
+        //   expect_is_released=true  ⇒ new.lease_token@ == old(self).counter (acquire)
+        //   expect_is_released=false ⇒ new.lease_token@ == old(self).items[new.key].lease_token@
+        //                              whenever the key is present & CAS would succeed
+        //                              (heartbeat / soft-release)
+        //
+        // The E1 fix: `do_update_if`'s strengthened ensures now also
+        // witnesses `vms.items@[new.key].is_released == expect_is_released`
+        // on `Ok`, so the post-state invariant required by the trait is
+        // immediate.
+        match do_update_if(self, expect_rvn, expect_owner, expect_is_released, new) {
             Ok(()) => {
                 proof {
                     self.items@ = self.items@.insert(new.key, *new);
-                    if takeover@ {
+                    if expect_is_released {
                         self.next_lease_token@ = self.next_lease_token@ + 1;
                     }
                 }

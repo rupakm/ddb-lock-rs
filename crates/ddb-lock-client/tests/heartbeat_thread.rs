@@ -64,12 +64,13 @@ impl ddb_lock_core::LockStorage for FailingStorage {
         &self,
         rvn: &Rvn,
         owner: &OwnerName,
+        expect_is_released: bool,
         new: &StoredLock,
     ) -> Result<(), StorageError> {
         if self.fail_updates.load(Ordering::SeqCst) {
             Err(StorageError::Unavailable("test".into()))
         } else {
-            self.inner.update_if(rvn, owner, new)
+            self.inner.update_if(rvn, owner, expect_is_released, new)
         }
     }
     fn delete_if(&self, k: &LockKey, rvn: &Rvn, owner: &OwnerName) -> Result<(), StorageError> {

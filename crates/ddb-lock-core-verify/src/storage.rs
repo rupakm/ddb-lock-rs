@@ -236,44 +236,58 @@ pub trait VerifiedLockStorage {
         &mut self,
         expect_rvn: &Uuid,
         expect_owner: &String,
+        expect_is_released: bool,
         new: &StoredLock,
-        takeover: Ghost<bool>,
     ) -> (r: Result<(), StorageError>)
-        // Caller must declare whether this is a takeover (acquire path,
-        // bump the counter) or a preserve (heartbeat / soft-release
-        // path, keep the counter and the stamp).
+        // `expect_is_released` (added 2026-04-19) drives both the runtime
+        // CAS — see `ddb_lock_core::LockStorage::update_if`'s docstring
+        // for the E1 fix — and the ghost counter semantics here:
         //
-        // Non-takeover path: only required to match stamps when the CAS
-        // would in fact succeed (rvn + owner match). This is precisely
-        // the client-layer invariant a valid `LockItem` handle carries
-        // into heartbeat / release.
+        //   * expect_is_released = true  ⇒ acquire's takeover path:
+        //     pre-state row has `is_released = true`; we bump the counter
+        //     by one and require `new.lease_token == old.counter`.
+        //
+        //   * expect_is_released = false ⇒ heartbeat / soft-release path:
+        //     pre-state row has `is_released = false`; we preserve the
+        //     counter and require the stamp to equal the pre-row's
+        //     (when the CAS would succeed, i.e. rvn + owner + released
+        //     all match).
+        //
+        // Both the strengthened runtime CAS and the existing ghost
+        // invariants converge on the same bool — making the Lean
+        // refinement's "heartbeat can't race with soft-release" claim
+        // (E1) provable from the contract alone.
         requires
-            if takeover@ {
+            if expect_is_released {
                 new.lease_token@ == old(self).ghost_next_lease_token()
             } else {
                 old(self).ghost_items().dom().contains(new.key)
                  && old(self).ghost_items()[new.key].rvn == *expect_rvn
                  && old(self).ghost_items()[new.key].owner == *expect_owner
+                 && old(self).ghost_items()[new.key].is_released == false
                 ==> new.lease_token@ == old(self).ghost_items()[new.key].lease_token@
             },
         ensures match r {
             Ok(()) => old(self).ghost_items().dom().contains(new.key)
                   && old(self).ghost_items()[new.key].rvn == *expect_rvn
                   && old(self).ghost_items()[new.key].owner == *expect_owner
+                  // E1 fix: CAS witness also pins the pre-state's
+                  // `is_released` flag to the caller's expectation.
+                  && old(self).ghost_items()[new.key].is_released == expect_is_released
                   && self.ghost_items().dom().contains(new.key)
                   && stored_lock_eq(self.ghost_items()[new.key], *new)
                   && (forall |k: LockKey| #[trigger] self.ghost_items().dom().contains(k)
                         ==> k == new.key
                          || (old(self).ghost_items().dom().contains(k)
                           && self.ghost_items()[k] == old(self).ghost_items()[k]))
-                  // Ghost counter behavior depends on takeover flag:
-                  //   takeover=true  ⇒ acquire takeover path: bump counter
-                  //                    (new.lease_token@ already ==
-                  //                    old.counter per the `requires`).
-                  //   takeover=false ⇒ heartbeat preserve path: counter
-                  //                    unchanged (and new.lease_token
-                  //                    matches the pre-row's).
-                  && (if takeover@ {
+                  // Ghost counter behavior depends on expect_is_released:
+                  //   true  ⇒ acquire takeover path: bump counter
+                  //           (new.lease_token@ already ==
+                  //           old.counter per the `requires`).
+                  //   false ⇒ heartbeat / soft-release preserve path:
+                  //           counter unchanged (and new.lease_token
+                  //           matches the pre-row's).
+                  && (if expect_is_released {
                         self.ghost_next_lease_token()
                            == old(self).ghost_next_lease_token() + 1
                       } else {

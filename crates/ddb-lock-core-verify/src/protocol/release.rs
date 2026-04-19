@@ -104,8 +104,8 @@ pub fn release<S: VerifiedLockStorage>(
         storage.update_if(
             &lock.stored.rvn,
             &lock.stored.owner,
+            false,
             &new_stored,
-            Ghost(false),
         )
     };
 

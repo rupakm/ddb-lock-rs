@@ -152,15 +152,23 @@ impl VerifiedLockStorage for VerifiedDynamoDbStorage {
         &mut self,
         expect_rvn: &uuid::Uuid,
         expect_owner: &String,
+        expect_is_released: bool,
         new: &StoredLock,
-        _takeover: Ghost<bool>,
     ) -> (r: Result<(), StorageError>)
     {
+        // E1 fix: `expect_is_released` is forwarded to
+        // `DynamoDbStorage::update_if`, which routes to either
+        // `PK_EXISTS_RVN_OWNER_ACTIVE` (false, heartbeat / soft-release)
+        // or `PK_EXISTS_RVN_OWNER_RELEASED` (true, acquire-takeover) —
+        // see `ddb-lock-dynamodb/src/conditions.rs`. The trait ensures
+        // are axiomatized here (external_body); the trust edge to AWS's
+        // documented conditional-write semantics now also covers the
+        // strengthened CAS on `is_released`.
         let real_rvn = real::Rvn(*expect_rvn);
         let real_owner = real::OwnerName(expect_owner.clone());
         let real_new = verify_stored_to_real(new);
         self.inner
-            .update_if(&real_rvn, &real_owner, &real_new)
+            .update_if(&real_rvn, &real_owner, expect_is_released, &real_new)
             .map_err(real_err_to_verify)
     }
 

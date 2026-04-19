@@ -158,8 +158,8 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
             match storage.update_if(
                 &existing.rvn,
                 &existing.owner,
+                true,
                 &new_lock,
-                Ghost(true),
             ) {
                 Ok(()) => Ok(LockItem {
                     stored: new_lock,

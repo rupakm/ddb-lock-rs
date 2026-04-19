@@ -47,7 +47,8 @@ pub fn acquire<S: LockStorage, C: Clock>(
                 // Case 2: item is soft-released — take over.
                 if existing.is_released {
                     let new = take_over(owner, opts, &existing);
-                    match storage.update_if(&existing.rvn, &existing.owner, &new) {
+                    // `expect_is_released=true`: takeover of a soft-released row.
+                    match storage.update_if(&existing.rvn, &existing.owner, true, &new) {
                         Ok(()) => {
                             return Ok(LockItem {
                                 stored: new,
@@ -75,7 +76,9 @@ pub fn acquire<S: LockStorage, C: Clock>(
 
                 if stale {
                     let new = take_over(owner, opts, &existing);
-                    match storage.update_if(&existing.rvn, &existing.owner, &new) {
+                    // `expect_is_released=false`: stale-steal targets an
+                    // outwardly-live row (whose lease has elapsed locally).
+                    match storage.update_if(&existing.rvn, &existing.owner, false, &new) {
                         Ok(()) => {
                             return Ok(LockItem {
                                 stored: new,

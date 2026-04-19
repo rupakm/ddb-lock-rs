@@ -141,6 +141,7 @@ impl LockStorage for DynamoDbStorage {
         &self,
         expect_rvn: &Rvn,
         expect_owner: &OwnerName,
+        expect_is_released: bool,
         new: &StoredLock,
     ) -> Result<(), StorageError> {
         // We implement update_if via PutItem with a conditional expression,
@@ -149,16 +150,33 @@ impl LockStorage for DynamoDbStorage {
         // PutItem is correct iff no other code writes non-lock attributes into
         // the same row, which is the case here because the table is
         // lock-client-only by convention.
+        //
+        // The `expect_is_released` parameter selects the appropriate CAS:
+        //   false (heartbeat / soft-release): require `is_released` attribute
+        //         absent — matches `attrs::to_item`'s convention of only
+        //         writing the attribute when the flag is true.
+        //   true  (acquire-takeover): require `is_released = "1"`.
+        // This is the E1 fix (see `docs/findings-for-paper.md`).
         let client = Arc::clone(&self.client);
         let table = self.table.clone();
         let m = attrs::to_item(new);
         let names = conditions::names();
-        let values = conditions::values_rvn_owner(expect_rvn, expect_owner);
+        let (condition, values) = if expect_is_released {
+            (
+                conditions::PK_EXISTS_RVN_OWNER_RELEASED,
+                conditions::values_rvn_owner_released(expect_rvn, expect_owner),
+            )
+        } else {
+            (
+                conditions::PK_EXISTS_RVN_OWNER_ACTIVE,
+                conditions::values_rvn_owner(expect_rvn, expect_owner),
+            )
+        };
         self.runtime.block_on(async move {
             match client
                 .put_item()
                 .table_name(&table)
-                .condition_expression(conditions::PK_EXISTS_RVN_OWNER_MATCH)
+                .condition_expression(condition)
                 .set_expression_attribute_names(Some(names))
                 .set_expression_attribute_values(Some(values))
                 .set_item(Some(m))

@@ -20,8 +20,25 @@ pub enum StorageError {
 /// Implementations MUST make each method atomic with respect to the backing
 /// store. In particular:
 /// - `put_if_absent` succeeds iff no item exists at `key`.
-/// - `update_if` succeeds iff the existing item's RVN and owner match exactly.
+/// - `update_if` succeeds iff the existing item's RVN, owner, **and**
+///   `is_released` flag all match exactly.
 /// - `delete_if` succeeds iff the existing item's RVN and owner match exactly.
+///
+/// # `update_if`'s `expect_is_released` parameter
+///
+/// The extra CAS on `is_released` (added to eliminate E1 — see
+/// `docs/findings-for-paper.md`) is parameterized because two protocol paths
+/// want opposite expectations:
+/// - Heartbeat and soft-release operate on a **live** lock, so they pass
+///   `expect_is_released = false`. This prevents a stale local handle from
+///   resurrecting a soft-released row (the E1 race).
+/// - Acquire's takeover path transitions a **soft-released** row to a fresh
+///   owner, so it passes `expect_is_released = true`.
+///
+/// Without this parameter, heartbeat and soft-released-takeover would both
+/// need to succeed against the same CAS condition, which would require
+/// dropping the `is_released` check and reintroducing E1. The parameter
+/// makes the expectation explicit per call site.
 ///
 /// All methods are synchronous. Adapters for async backends (DynamoDB) spin
 /// up a runtime internally; this keeps `ddb-lock-core` free of async machinery.
@@ -34,6 +51,7 @@ pub trait LockStorage: Send + Sync {
         &self,
         expect_rvn: &Rvn,
         expect_owner: &OwnerName,
+        expect_is_released: bool,
         new: &StoredLock,
     ) -> Result<(), StorageError>;
 

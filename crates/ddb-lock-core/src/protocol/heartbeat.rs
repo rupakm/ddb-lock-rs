@@ -19,11 +19,11 @@ pub fn heartbeat<S: LockStorage, C: Clock>(
     opts: &HeartbeatOptions,
 ) -> Result<(), HeartbeatError> {
     let now = clock.now();
-    // Soft-released locks share the live lock's (rvn, owner), so an
-    // update_if on the released row would silently succeed and resurrect
-    // the lock. Refuse before touching storage. This can only be observed
-    // when the caller bypasses the normal release() path (which drops the
-    // LockItem) and heartbeats a stale local handle.
+    // Local short-circuit: reject obviously-stale handles before touching
+    // storage. The storage-level CAS (update_if with expect_is_released=false)
+    // now also enforces `is_released=false` at the row level, which is the
+    // authoritative E1 fix — even if this local check were bypassed (e.g., a
+    // clone of the pre-release handle), the storage write still rejects.
     if lock.stored.is_released {
         return Err(HeartbeatError::OwnershipLost);
     }
@@ -40,7 +40,10 @@ pub fn heartbeat<S: LockStorage, C: Clock>(
         ..lock.stored.clone()
     };
 
-    match storage.update_if(&lock.stored.rvn, &lock.stored.owner, &new) {
+    // `expect_is_released=false`: heartbeat operates on a live row. If a
+    // concurrent soft-release already flipped the row, the CAS rejects
+    // (rather than silently resurrecting).
+    match storage.update_if(&lock.stored.rvn, &lock.stored.owner, false, &new) {
         Ok(()) => {
             lock.stored = new;
             lock.acquired_at = now;

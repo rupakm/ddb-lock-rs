@@ -31,7 +31,11 @@ pub fn release<S: LockStorage>(
             rvn: lock.stored.rvn, // soft-release keeps RVN; item stays claimable by re-acquire
             ..lock.stored.clone()
         };
-        storage.update_if(&lock.stored.rvn, &lock.stored.owner, &new)
+        // `expect_is_released=false`: soft-release transitions a live row.
+        // If the row is already soft-released (e.g. a concurrent release won
+        // the race), the CAS rejects here and `best_effort` handling below
+        // decides whether the error is swallowed.
+        storage.update_if(&lock.stored.rvn, &lock.stored.owner, false, &new)
     };
 
     match outcome {
