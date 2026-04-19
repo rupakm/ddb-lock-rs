@@ -4,6 +4,10 @@
 
 **Status.** Plan only. No Verus code yet. The `ddb-lock-core` crate was designed for this bridge (sync only, no unsafe, no async, no Arc, no threads).
 
+**Revision history.**
+- v1 (commit `2b62390`): proposed porting `ddb-lock-core::protocol` to a parallel `ddb-lock-core-verus/` crate with a `state_machine!` wrapper for storage.
+- **v2 (this revision)**: discards the port. Verify `ddb-lock-core` **in place** with Verus annotations on the existing trait and protocol functions. The port was over-cautious; it followed the `e2e-demo` pattern (which wrote Verus from scratch because OTR had no prior Rust), but our Rust was already designed Verus-compatible. No parallel codebase, no Rust-Verus sync burden, no `state_machine!` wrapper needed — trait methods with `requires`/`ensures` specs are sufficient.
+
 ## 1. Where to cut the Rust implementation
 
 **Cut at the `LockStorage` trait boundary.** Prove `ddb-lock-core::protocol::{acquire, heartbeat, release}` refines `MsgLeaseLock`; treat anything that implements `LockStorage` as the environment.
@@ -15,72 +19,83 @@ Why this cut:
 
 **Above the cut (not proven):** heartbeat thread scheduling, reentrant acquire refcounting, session monitor, DynamoDB adapter, thread plumbing. The threaded layer is a scheduler of `protocol::*` calls; per-call correctness is what the bridge establishes.
 
-**Below the cut (environment):** the `LockStorage` trait itself, `MemStorage`, `DynamoDbStorage`. These are modeled as a Verus state machine that serves `get` / `put_if_absent` / `update_if` / `delete_if` atomically and linearizably.
+**Below the cut (environment):** the `LockStorage` trait itself, `MemStorage`, `DynamoDbStorage`. Modeled as a trait with Verus `spec fn ghost_items()` and `ensures` clauses on each method — no separate state machine wrapper. Real impls (`MemStorage`) prove they satisfy the trait spec; external impls (`DynamoDbStorage`) are marked `#[verifier::external_body]` and axiomatized as satisfying it (we trust DynamoDB's documented conditional-write semantics).
 
 ## 2. How we mock the environment
 
 Two pieces: **storage** and **clock**.
 
-### Storage as a Verus state machine
+### Storage as a trait with Verus specs
+
+No separate `state_machine!` wrapper. Annotate the existing `LockStorage` trait in `ddb-lock-core/src/storage.rs` with a `spec fn ghost_items()` accessor and `ensures` clauses on each method:
 
 ```rust
-state_machine! {
-    LockStorageMachine {
-        fields {
-            #[sharding(variable)] items: Map<LockKey, StoredLock>,
-        }
+verus! {
+    pub trait LockStorage: Send + Sync {
+        spec fn ghost_items(&self) -> Map<LockKey, StoredLock>;
 
-        transition! {
-            get_ok(key: LockKey, result: Option<StoredLock>) {
-                require(pre.items.dom().contains(key) ==> result === Some(pre.items[key]));
-                require(!pre.items.dom().contains(key) ==> result === None);
-            }
+        fn get(&self, key: &LockKey) -> (result: Result<Option<StoredLock>, StorageError>)
+            ensures match result {
+                Ok(opt) => opt == self.ghost_items().get(key),
+                Err(StorageError::ConditionalCheckFailed) => false,
+                Err(_) => true,  // transient errors permissible
+            };
 
-            put_if_absent_ok(item: StoredLock) {
-                require(!pre.items.dom().contains(item.key));
-                update items = pre.items.insert(item.key, item);
-            }
-            put_if_absent_ccf(item: StoredLock) {
-                require(pre.items.dom().contains(item.key));
-                // no state change — Rust observes StorageError::ConditionalCheckFailed
-            }
+        fn put_if_absent(&mut self, item: &StoredLock) -> (result: Result<(), StorageError>)
+            ensures match result {
+                Ok(()) => self.ghost_items() == old(self).ghost_items().insert(item.key, *item)
+                       && !old(self).ghost_items().dom().contains(item.key),
+                Err(StorageError::ConditionalCheckFailed) =>
+                       old(self).ghost_items().dom().contains(item.key)
+                    && self.ghost_items() == old(self).ghost_items(),
+                Err(_) => self.ghost_items() == old(self).ghost_items(),
+            };
 
-            update_if_ok(expect_rvn: Rvn, expect_owner: OwnerName, new: StoredLock) {
-                require(pre.items.dom().contains(new.key));
-                require(pre.items[new.key].rvn === expect_rvn);
-                require(pre.items[new.key].owner === expect_owner);
-                update items = pre.items.insert(new.key, new);
-            }
-            update_if_ccf(expect_rvn: Rvn, expect_owner: OwnerName, new: StoredLock) {
-                require(!pre.items.dom().contains(new.key)
-                        || pre.items[new.key].rvn !== expect_rvn
-                        || pre.items[new.key].owner !== expect_owner);
-            }
+        fn update_if(
+            &mut self,
+            expect_rvn: &Rvn,
+            expect_owner: &OwnerName,
+            new: &StoredLock,
+        ) -> (result: Result<(), StorageError>)
+            ensures match result {
+                Ok(()) => old(self).ghost_items().dom().contains(new.key)
+                      && old(self).ghost_items()[new.key].rvn == *expect_rvn
+                      && old(self).ghost_items()[new.key].owner == *expect_owner
+                      && self.ghost_items() == old(self).ghost_items().insert(new.key, *new),
+                Err(StorageError::ConditionalCheckFailed) =>
+                      self.ghost_items() == old(self).ghost_items()
+                   && (!old(self).ghost_items().dom().contains(new.key)
+                      || old(self).ghost_items()[new.key].rvn != *expect_rvn
+                      || old(self).ghost_items()[new.key].owner != *expect_owner),
+                Err(_) => self.ghost_items() == old(self).ghost_items(),
+            };
 
-            delete_if_ok(key: LockKey, expect_rvn: Rvn, expect_owner: OwnerName) {
-                require(pre.items.dom().contains(key));
-                require(pre.items[key].rvn === expect_rvn);
-                require(pre.items[key].owner === expect_owner);
-                update items = pre.items.remove(key);
-            }
-            delete_if_ccf(key: LockKey, expect_rvn: Rvn, expect_owner: OwnerName) {
-                require(!pre.items.dom().contains(key)
-                        || pre.items[key].rvn !== expect_rvn
-                        || pre.items[key].owner !== expect_owner);
-            }
-
-            // Transient failure — explicit nondet outcome, no state change.
-            storage_unavailable(op: LockStorageOp) { }
-        }
+        fn delete_if(
+            &mut self,
+            key: &LockKey,
+            expect_rvn: &Rvn,
+            expect_owner: &OwnerName,
+        ) -> (result: Result<(), StorageError>)
+            ensures match result {
+                Ok(()) => old(self).ghost_items().dom().contains(*key)
+                      && old(self).ghost_items()[*key].rvn == *expect_rvn
+                      && old(self).ghost_items()[*key].owner == *expect_owner
+                      && self.ghost_items() == old(self).ghost_items().remove(*key),
+                Err(StorageError::ConditionalCheckFailed) =>
+                      self.ghost_items() == old(self).ghost_items(),
+                Err(_) => self.ghost_items() == old(self).ghost_items(),
+            };
     }
 }
 ```
 
 **Modeling decisions:**
-- `items: Map<LockKey, StoredLock>` — mirrors DynamoDB's row-at-key semantics.
-- Each DynamoDB operation has both an `_ok` transition (with CAS preconditions in `require`) and a `_ccf` transition (with negated preconditions, no state change). Choice is nondeterministic from the Rust caller's perspective but deterministic given storage state.
-- A `storage_unavailable` transition models transient errors; no state change; Rust observes `StorageError::Unavailable`.
-- Linearizability is built in: each transition is atomic; no interleaving at the storage level.
+- `ghost_items: Map<LockKey, StoredLock>` — a spec accessor that returns the abstract content of storage. Real impls (`MemStorage`) derive it from their internal `Arc<Mutex<HashMap>>`; external impls (`DynamoDbStorage`) treat it as an opaque oracle.
+- Methods take `&mut self` in the trait (even though real impls use `&self` with interior mutability). **This is a deliberate API change** in the Verus-annotated trait: callers must hold unique access to a storage handle while a call is in flight. For the threaded client layer above the cut, this is fine — `LockClient` serializes its own use of storage through the `HeldLocks` mutex. For concurrent callers directly using the trait, the `&mut self` is a modeling convenience; a more faithful version would use `AtomicInvariant` / tokenized state machines.
+- **`StorageError::ConditionalCheckFailed`** corresponds exactly to the negation of the `Ok` precondition — Verus can derive the disjunction automatically.
+- **Transient errors** (`StorageError::Unavailable`, `Backend`) leave `ghost_items` unchanged. No retry logic in the trait spec — that's caller's concern.
+
+**Linearizability** is baked into the trait contract: each method call is atomic w.r.t. `ghost_items`.
 
 ### Clock as an abstract opaque
 
@@ -134,15 +149,14 @@ Analogous `ensures` for `heartbeat_verus` (with V4) and `release_verus` (with V5
 
 ## 5. How we extract VCs
 
-Pipeline, following `e2e-demo`'s pattern:
+Pipeline:
 
-1. **Port `ddb-lock-core::protocol` to Verus**. Create `ddb-lock-core-verus/` with `state_machine!` wrapper for storage and Verus `fn`s for acquire/heartbeat/release. Add `requires`/`ensures` from §4.
-2. **Run `verus verify`**. Verus: Rust AST → VIR → pre-poly VIR-SST → AIR → SMT (Z3). Either all VCs discharge or we debug.
-3. **Run `vir_to_lean::emit_pre_poly_snapshot`**. Emits three Lean files into `ddb-lock-rs/lean-bridge/`:
-   - `GeneratedBridge.lean` — Lean types for `LockKey`, `OwnerName`, `Rvn`, `StoredLock`, plus `LockStorageMachine` as `inductive Step` + step relation.
-   - `GeneratedLeslieBridge.lean` — Leslie `ActionSpec (State) (Step)` skeleton for `LockStorageMachine`, plus invariant/refinement helpers (`mkActionSpecRefinementInv`, `actionSpec_refines_via_of`).
-   - `GeneratedVCs.lean` — loop-free AIR VCs as Lean theorems with `sorry`. Estimated ~15–20 for acquire, ~5 for heartbeat, ~5–10 for release.
-4. **Hand-write `ddb-lock-rs/lean-bridge/Refinement.lean`** — the analog of `e2e-demo/05_refinement.lean`.
+1. **Annotate `ddb-lock-core` in place**. Add `verus! { ... }` blocks around the trait definitions and protocol functions. Gate the whole thing behind a Cargo feature `verus` so `cargo build --no-default-features` compiles untouched and `cargo build --features verus` is fed to `verus`.
+2. **Run `verus verify --features verus`**. Verus: Rust AST → VIR → pre-poly VIR-SST → AIR → SMT (Z3). Either all VCs discharge or we debug.
+3. **Hand-axiomatize Verus's conclusions in Lean** (skip `vir_to_lean`). Write `ddb-lock-rs/lean-bridge/VerusContracts.lean` — ~50 lines of Lean `axiom` declarations, each transcribing one `ensures` clause from the Verus annotations. Reviewing these axioms is a reading-for-consistency exercise, not a proof.
+4. **Hand-write `ddb-lock-rs/lean-bridge/Refinement.lean`** — the analog of `e2e-demo/05_refinement.lean`. Consumes the axioms from step 3.
+
+`vir_to_lean` is intentionally skipped: it handles generics opaquely (see §8 risks in v1 of this plan), and hand-axiomatizing ~3 protocol functions worth of `ensures` is cheaper than wrestling with the tooling. Step 3 produces a small, audit-friendly trusted-axiom file; we can always swap it for `vir_to_lean` output later if the tooling catches up.
 
 ## 6. Refinement-proof outline
 
@@ -223,14 +237,16 @@ theorem ddb_lock_rs_writes_serialized :
 
 | Phase | Effort | Output |
 |---|---|---|
-| Port `ddb-lock-core::protocol` to Verus with `state_machine!` wrapper | 1–2 weeks | `ddb-lock-core-verus/` crate that passes `verus verify` |
-| Add `requires`/`ensures` encoding V1–V6 | included above | Verus contracts |
-| Run `vir_to_lean::emit_pre_poly_snapshot` | scripted | `GeneratedBridge.lean`, `GeneratedLeslieBridge.lean`, `GeneratedVCs.lean` |
+| Annotate `LockStorage` trait with `spec fn ghost_items` + `ensures` on each method | 1–2 days | `ddb-lock-core/src/storage.rs` with `verus! { ... }` block gated by `--features verus` |
+| Annotate `ddb-lock-core::protocol::{acquire, heartbeat, release}` with `requires`/`ensures` encoding V1–V6 | 3–5 days | Same crate, same files, Verus verifies under `--features verus` |
+| Annotate `MemStorage` impl with proof of trait satisfaction | 1–2 days | `ddb-lock-memory/src/storage.rs` with Verus proof body |
+| Mark `DynamoDbStorage` as `#[verifier::external_body]` + axiom for conditional-write semantics | hours | Small axiom file |
+| Hand-axiomatize Verus `ensures` in `lean-bridge/VerusContracts.lean` | 1–2 days | ~50-line Lean axiom file |
 | Write `SimRel_v2` + representation mapping | 1 week | `lean-bridge/SimRel.lean` |
 | Prove Obligations 1–3 | 2–3 weeks | `lean-bridge/Refinement.lean` |
 | Tie the top theorem | 1–2 days | `ddb_lock_rs_writes_serialized` |
 
-**Total:** ~4–7 weeks for a first pass. First two phases mechanical once Verus syntax is picked up; the simulation-relation proof is the intellectual core.
+**Total:** ~3.5–5.5 weeks for a first pass (down from ~4–7 weeks in v1). Savings come entirely from Phase 1 — no parallel Verus codebase, no `state_machine!` wrapper to write, no `vir_to_lean` friction. The simulation-relation proof on the Lean side is unchanged and remains the intellectual core.
 
 ## 8. Key risks
 
@@ -245,8 +261,19 @@ The three non-local gates in `MsgLeaseLock` (`processHeartbeat` × 2, `recvRelea
 
 ## 10. Open questions before Phase 1
 
-1. Can `vir_to_lean` translate a trait-generic function, or do we need to specialize `S: LockStorage` to a concrete type for the Verus port? (Most likely specialize.)
-2. Does `vir_to_lean` handle `Result<T, E>` return types cleanly, or do we need intermediate wrappers?
-3. Can we specify `LockStorageMachine` transitions using a trait-object pattern, or does `state_machine!` require all transitions to be materialized up-front?
+Resolved from v1:
+- ~~`vir_to_lean` trait-generic handling~~ → moot, we skip `vir_to_lean` and hand-axiomatize.
+- ~~State-machine wrapper for storage~~ → replaced with trait-annotation pattern.
 
-These are exactly what the "(c) de-risk vir_to_lean on a minimal example" step should answer before we commit to the port.
+Still open:
+1. **`&self` vs `&mut self` on trait methods.** v2 uses `&mut self` on mutating methods. Real-world `LockStorage` impls use `&self` with interior mutability (`Arc<Mutex<...>>` in `MemStorage`, async DynamoDB client in `DynamoDbStorage`). Changing the trait to `&mut self` breaks the client-layer usage (`&Arc<LockClient>` holds `Arc<S: LockStorage>` that doesn't support `&mut` extraction).
+   - **Option A**: keep the real trait `&self`; add a wrapper trait `VerifiedLockStorage: LockStorage` with `&mut self` methods whose proofs delegate. Two traits but one truth.
+   - **Option B**: use Verus's `AtomicInvariant` / tokenized-state-machine to let `&self` methods mutate ghost state. More faithful but more Verus machinery.
+   - **Option C**: accept the trait API change; update `ddb-lock-client` to thread `&mut` storage through its call paths. Some API churn.
+   - Prototype this FIRST before committing.
+
+2. **How does Verus handle `loop { match ... {...}; continue; }` in `acquire`?** The poll loop with `?` early-return is the gnarliest shape in our protocol. Worth an isolated Verus test before committing to annotating the full `acquire`.
+
+3. **`Uuid::new_v4()` axiomatization.** Need `ensures` that returned `Rvn` is globally fresh. Standard ghost-set-of-used-values pattern; need to prototype to confirm Verus handles it.
+
+These should be answered by the prototype in `verus-prototype/` before Phase 1.
