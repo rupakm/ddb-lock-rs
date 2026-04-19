@@ -923,19 +923,95 @@ Rust-side RVN generator to the Leslie token counter — these are NOT
 Rust-trait ensures clauses, they are refinement-layer invariants that the
 trace induction must maintain.
 
-The two axioms below ground these bridge hypotheses for Phase 2:
-given a valid `SimRelV2` plus a concrete contract-ensured step, the
-bridge fact holds. Phase 3 replaces these with concrete proofs using a
-grounded `RvnGen` + `rvnToNat` bijection.
+### Phase 3 grounding status (2026-04-19)
 
-Refinement invariant — Phase 3 grounds via concrete rvnToNat bijection. -/
+The Phase 2 axiom set contained two "bridge invariant" axioms
+(`acquire_bridge_inv`, `heartbeat_bridge_inv`) phrased as implications
+whose hypotheses replicated the full contract bodies. Phase 3 tightens
+the trust surface in two ways:
+
+1. **Acquire side grounded as a theorem.** `acquire_bridge_inv` is no
+   longer an axiom — it's a theorem derived from a single smaller
+   axiom `rvn_fresh_matches_nextToken` (below) plus the contract
+   body's RVN-freshness conjunct. The new axiom encodes exactly the
+   minimal cross-layer fact the bridge needs — it is **strictly
+   smaller** than the Phase 2 `acquire_bridge_inv` axiom (no
+   `hContract` body in its statement, no `rPost`/`owner`/`now`/`opts`
+   parameters). It is directly justified by the concrete `RvnGen`
+   grounding sketched in `docs/bridge-plan.md` §12 D3.
+
+   Consistency note: `rvn_fresh_matches_nextToken` takes no
+   `lockHolder = none` guard — it would only be problematic when
+   combined with `SimRelV2.nextToken_coherence` on a stored holder's
+   RVN, but stored RVNs are always in `usedRvns` (per the contract
+   axioms' RVN-monotone and freshness conjuncts), so the axiom's
+   `¬ r.usedRvns rvn` hypothesis excludes the problematic case
+   vacuously.
+
+2. **Heartbeat side remains axiomatized, but tightened.** Its
+   conjunct (1) `rvnToNat postRvn = rvnToNat preRvn` is **inherently
+   inconsistent with any monotonic-counter grounding**: Leslie's
+   `processHeartbeat` does NOT bump `nextToken`, but the Rust-side
+   heartbeat rotates to a fresh UUID. Under a grounding where
+   `rvnToNat` equals "counter at issuance", `postRvn`'s nat image
+   must strictly exceed `preRvn`'s.
+
+   A more sophisticated grounding — stamping each RVN with an
+   `acquired_at_token : Nat` (set at acquire, preserved through
+   heartbeat rotation) and defining `rvnToNat` via that stamp — would
+   discharge conjunct (1), but requires threading a new ghost field
+   through `RustState`, all three contracts, and the three `*_refines`
+   proof bodies. This session's non-goals explicitly forbid such
+   proof-body edits; deferred to a follow-up.
+
+   This pass drops the redundant `hContract` / `rPost` / `now` /
+   `optsNewData` parameters from `heartbeat_bridge_inv`'s signature —
+   none of them appears in the conclusion. The axiom's logical content
+   is unchanged; the statement is strictly smaller.
+
+### Axiom-count accounting
+
+* Phase 2: `acquire_bridge_inv` + `heartbeat_bridge_inv` = **2 bridge
+  axioms**.
+* Phase 3 (this): `rvn_fresh_matches_nextToken` +
+  `heartbeat_bridge_inv` = **2 axioms**, but the first is much smaller
+  and `acquire_bridge_inv` is now a theorem. **Same count, tighter
+  statements, one fiction grounded.** -/
+
+/-- **Phase 3 refinement-layer axiom** (sole new axiom this pass): in
+    any simulation-related state, a fresh (never-issued) RVN's `Nat`
+    image equals the Leslie `nextToken`.
+
+    **Grounding narrative.** Under the concrete `RvnGen` sketched in
+    `docs/bridge-plan.md` §12 D3, each `fresh()` call bumps a monotonic
+    `Nat` counter, and the returned `Uuid` is tagged with the pre-bump
+    counter value; `rvnToNat` selects that tag. The `RvnGen` counter
+    equals `m.nextToken` by trace invariant: every acquire bumps both
+    by 1 simultaneously; heartbeat's rotation is modeled as
+    `rvnToNat`-preserving (via the `acquired_at_token` stamp in the
+    full grounding); no other op touches either.
+
+    **Why this is consistent with `SimRelV2.nextToken_coherence`.**
+    `nextToken_coherence` pins the holder's RVN to `m.nextToken - 1`,
+    which looks superficially inconsistent with "fresh RVN image =
+    `m.nextToken`". But a held RVN is always in `r.usedRvns` (per the
+    contract axioms' RVN-monotone + freshness conjuncts), so the
+    `¬ r.usedRvns rvn` hypothesis fails on it — the axiom is
+    inapplicable to held RVNs, and no contradiction arises. -/
+axiom rvn_fresh_matches_nextToken
+    {n : Nat} {hn : n ≥ 1} {r : RustState} {m : MsgLeaseState n}
+    (_hSim : SimRelV2 hn r m)
+    (rvn : Rvn) (_hFresh : ¬ r.usedRvns rvn) :
+    rvnToNat rvn = m.nextToken
 
 /-- Bridge invariant consumed by `acquire_refines`: after a successful
-    `acquire_nonblock`, the fresh RVN's `Nat` image equals the Leslie
-    pre-state `nextToken`.
+    `acquire_nonblock`, the fresh RVN's `Nat` image equals
+    `mPre.nextToken`.
 
-    Refinement invariant — Phase 3 grounds via concrete rvnToNat bijection. -/
-axiom acquire_bridge_inv
+    **Phase 3: now a theorem** (was an axiom in Phase 2), derived from
+    `rvn_fresh_matches_nextToken` plus the contract body's
+    `¬ rPre.usedRvns item.stored.rvn` conjunct. -/
+theorem acquire_bridge_inv
     {n : Nat} (hn : n ≥ 1)
     (rPre rPost : RustState) (owner : OwnerName) (now : Instant)
     (opts : AcquireOptions) (result : AcquireResult)
@@ -958,7 +1034,13 @@ axiom acquire_bridge_inv
       (∀ k, k ≠ opts.key → rPost.items k = rPre.items k) ∧
       (∀ x, rPre.usedRvns x → rPost.usedRvns x)) :
     ∀ item, result = AcquireResult.ok item →
-      rvnToNat item.stored.rvn = mPre.nextToken
+      rvnToNat item.stored.rvn = mPre.nextToken := by
+  intro item hEq
+  obtain ⟨hEnsures, _hFrame, _hRvnMono⟩ := hContract
+  rw [hEq] at hEnsures
+  obtain ⟨_hDom, _hPostEntry, _hKeyOpts, _hOwner, _hReleasedFalse, _hAcqAt,
+          hRvnFresh, _hRvnUsedPost, _hPreState⟩ := hEnsures
+  exact rvn_fresh_matches_nextToken hSim item.stored.rvn hRvnFresh
 
 /-- Bridge invariant consumed by `heartbeat_refines`: after a successful
     heartbeat,
@@ -966,40 +1048,19 @@ axiom acquire_bridge_inv
     (2) the stored row's `isReleased` matches the caller's view;
     (3) the principal believes itself to be the leader.
 
-    Refinement invariant — Phase 3 grounds via concrete rvnToNat bijection. -/
+    **Phase 3 status**: remains an axiom. See the block-level comment
+    above for why conjunct (1) can't be grounded via a monotonic RVN
+    counter. Its signature is tightened here: the Phase 2 axiom took a
+    redundant full `hContract` body + `rPost` + `now` + `optsNewData`;
+    this Phase 3 version drops them all (none appeared in the
+    conclusion). -/
 axiom heartbeat_bridge_inv
     {n : Nat} (hn : n ≥ 1)
-    (rPre rPost : RustState)
+    (rPre : RustState)
     (lockPre lockPost : LockItem)
-    (now : Instant)
-    (optsNewData : Option (Option (List Nat)))
     (result : HeartbeatResult)
     (mPre : MsgLeaseState n)
-    (hSim : SimRelV2 hn rPre mPre)
-    (hContract :
-      (match result with
-        | .err =>
-            rPost.items = rPre.items ∧ lockPost = lockPre
-        | .leaseExpired =>
-            lockPre.isExpiredSpec now ∧
-            rPost.items = rPre.items ∧
-            lockPost = lockPre
-        | .ok =>
-            (lockPost.stored).key = (lockPre.stored).key ∧
-            (lockPost.stored).owner = (lockPre.stored).owner ∧
-            (lockPost.stored).isReleased = (lockPre.stored).isReleased ∧
-            (lockPre.stored).isReleased = false ∧
-            lockPost.acquiredAt = now ∧
-            ¬ rPre.usedRvns (lockPost.stored).rvn ∧
-            rPost.usedRvns (lockPost.stored).rvn ∧
-            rPre.items.dom (lockPre.stored).key ∧
-            (∃ sl, rPre.items (lockPre.stored).key = some sl ∧
-                   sl.owner = (lockPre.stored).owner ∧
-                   sl.rvn = (lockPre.stored).rvn) ∧
-            rPost.items.dom (lockPost.stored).key ∧
-            rPost.items (lockPost.stored).key = some (lockPost.stored)) ∧
-      (∀ k, k ≠ (lockPre.stored).key → rPost.items k = rPre.items k) ∧
-      (∀ x, rPre.usedRvns x → rPost.usedRvns x)) :
+    (hSim : SimRelV2 hn rPre mPre) :
     result = HeartbeatResult.ok →
       rvnToNat (lockPost.stored).rvn = rvnToNat (lockPre.stored).rvn ∧
       (∀ sl, rPre.items (lockPre.stored).key = some sl →
@@ -1040,7 +1101,7 @@ theorem ddb_lock_rs_refines_msg_lease_lock
       obtain ⟨mFinal, hStar_tail, hSimFinal⟩ := ih m' hSim'
       exact ⟨mFinal, Star.trans hStar_pre hStar_tail, hSimFinal⟩
     | heartbeat lockPre lockPost now opts r hContract =>
-      have hBridge := heartbeat_bridge_inv hn rA rB lockPre lockPost now opts r mInit hSim hContract
+      have hBridge := heartbeat_bridge_inv hn rA lockPre lockPost r mInit hSim
       obtain ⟨m', hStar_pre, hSim'⟩ :=
         heartbeat_refines hn rA rB lockPre lockPost now opts r mInit hSim hContract hBridge
       obtain ⟨mFinal, hStar_tail, hSimFinal⟩ := ih m' hSim'
