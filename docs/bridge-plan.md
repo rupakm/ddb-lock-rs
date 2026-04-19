@@ -325,14 +325,39 @@ theorem ddb_lock_rs_writes_serialized :
 |---|---|---|
 | `lean-bridge/` Lake package with its own `lakefile.lean` + `lean-toolchain`, depending on Leslie via `require leslie from ".." / ".." / "leslie"` | **LANDED** | `lean-bridge/lakefile.lean`, `lean-bridge/lean-toolchain` |
 | `VerusContracts.lean` — `acquire_contract`, `heartbeat_contract`, `release_contract` axioms stating the Verus `ensures` clauses | **LANDED** | `lean-bridge/DdbLockBridge/VerusContracts.lean` |
-| `SimRel.lean` — `SimRelV2`, `rustHolder`, `ownerToFinN`, `primaryKey`, `SimRelV2.no_msg_in_network` | **LANDED** | `lean-bridge/DdbLockBridge/SimRel.lean` |
-| `Refinement.lean` — `acquire_refines`, `heartbeat_refines`, `release_refines`, `ddb_lock_rs_refines_msg_lease_lock`, `ddb_lock_rs_writes_serialized` (skeletons with `sorry`) | **LANDED** | `lean-bridge/DdbLockBridge/Refinement.lean` |
-| `lake build` succeeds in `lean-bridge/`, sorries restricted to the five refinement obligations | **YES** | warnings line up 1:1 with theorem list |
+| `SimRel.lean` — `SimRelV2`, `rustHolder`, `ownerToFinN`, `primaryKey`, `SimRelV2.no_msg_in_network`, `nextToken_coherence` | **LANDED** | `lean-bridge/DdbLockBridge/SimRel.lean` |
+| `Refinement.lean` — `acquire_refines`, `heartbeat_refines`, `release_refines`, `ddb_lock_rs_refines_msg_lease_lock`, `ddb_lock_rs_writes_serialized` | **LANDED**, `release_refines` **DISCHARGED** 2026-04-19 | `lean-bridge/DdbLockBridge/Refinement.lean` |
+| `lake build` succeeds in `lean-bridge/`, remaining sorries are 2 refinement obligations + 2 top theorems | **YES** (4 sorries as of 2026-04-19, down from 5) | warnings line up 1:1 with theorem list |
 
 **Custom axioms introduced:** 33 total, split:
   * 3 protocol-contract axioms (the ones §5 Tier 1 relies on).
   * 30 structural axioms: 6 opaque types (LockKey/StoredLock/LockItem/Rvn/OwnerName/Instant) + 6 Nonempty witnesses + 7 struct-field projections + 5 for opaque options (AcquireOptions, ReleaseOptions + 3 field projections) + 3 conversion axioms (`ownerToFin`, `rvnToNat`, `rvnToNat_injective`) + 2 in SimRel (`primaryKey`, `ownerToFinN`).
   * The 30 structural axioms are an artifact of leaving Rust struct types opaque. A Phase 3 discharge replaces them with concrete definitions imported from `lean-bridge/generated/GeneratedStandalone.lean` (where Verus has already emitted the struct lowerings) and the 3 protocol-contract axioms with the discharged theorems from the same file.
+
+### Phase 2 continuation — release_refines fully discharged (2026-04-19)
+
+Follow-on session to the skeleton landing. Key deliverables:
+
+| Work | Commit(s) | Notes |
+|---|---|---|
+| `RustStep` constructor args carry `*_contract` body as hypothesis | `acfca3a` | Replaces the `_ : True` placeholders. Semantically null — the axioms hold universally — but gives the per-call proofs a destructure-ready hypothesis. Same shape propagated to the theorem statements of `acquire_refines` / `heartbeat_refines` / `release_refines`. |
+| Strengthen `release_contract`: frame clause + `.ok true` CAS-pre-state witness | `e353e41` | Frame clause (`∀ k ≠ lock.stored.key, post.items k = pre.items k`) falls out of the trait `update_if` / `delete_if` `Ok` ensures — `storage.rs:190-193` / `210-213`. Pre-state CAS witness (`∃ sl, pre.items[key] = some sl ∧ sl.owner = lock.owner ∧ sl.rvn = lock.rvn`) is derivable from the same `Ok` ensures; we restate it here so the refinement proof does not re-unfold the trait. Both strengthenings are load-bearing at the contract level. |
+| Add `nextToken_coherence` to `SimRelV2` | `94a5c6e` | `∀ sl, rustHolder r = some sl → rvnToNat sl.rvn + 1 = m.nextToken`. This is what `processRelease` / `processHeartbeat` gates require (`token + 1 = s.nextToken`). Cardinality formulation (`nextToken = usedRvns.card`) rejected — `usedRvns : Rvn → Prop` is propositional, reifying it doesn't buy anything the Leslie gates actually need. |
+| Discharge `release_refines` completely | `89173be` | `#print axioms` confirms sorry-free; no dependency on `release_contract` axiom (the hypothesis form feeds in from `RustStep.release`). Sorry count 5 → 4. |
+
+**Proof structure for `release_refines`:**
+
+  * `.err`: storage unchanged → `rustHolder rPost = rustHolder rPre` by functional equality; `Star.refl` + stutter helper.
+  * `.ok false`: best-effort soft-failure, same stutter.
+  * `.ok true` with `lock.stored.key ≠ primaryKey`: frame clause → primary-key items unchanged → stutter.
+  * `.ok true` with `lock.stored.key = primaryKey`:
+    * Subsplit on whether the pre-state entry is released (`slPre.isReleased = true`):
+      * **Released**: `rustHolder rPre = none` → `mPre.lockHolder = none` already; Rust mutates storage but `rustHolder rPost = none` either way. Leslie stutters.
+      * **Active**: fire `sendReleaseReq p; processRelease p token; recvReleaseResp p token` with `p = ownerToFinN n hn slPre.owner, token = rvnToNat slPre.rvn`.
+        * `sendReleaseReq` unguarded.
+        * `processRelease` gate: `releaseReq p token ∈ network` (from preceding step's transition), `lockHolder = some p` (from `hSim.holder_eq`), `leaseActive = true` (from `leaseActive_eq`), `token + 1 = nextToken` (from `nextToken_coherence`).
+        * `recvReleaseResp` gate: `releaseResp p token ∈ network` (from preceding step), `myToken p = token` (from `token_eq`), `∀ t, heartbeatResp p t ∉ network` — the hard non-local gate. Discharged via `hSim.network_clean = []`: `m2.network = mPre.network.erase ... ++ [releaseResp]` = `[].erase ... ++ [releaseResp]` = `[releaseResp]`, and constructor-disjointness kills the `heartbeatResp` membership.
+        * Rebuild `SimRelV2` on `rPost` + `m3`: `rustHolder rPost = none` (either `.dom` empty or `isReleased = true`); `m3.lockHolder = none` and `m3.leaseActive = false` from `processRelease`'s transition definition; `token_eq` and `nextToken_coherence` vacuous.
 
 **Total:** ~3.5–5.5 weeks for a first pass (down from ~4–7 weeks in v1). Savings come entirely from Phase 1 — no parallel Verus codebase, no `state_machine!` wrapper to write, no `vir_to_lean` friction. The simulation-relation proof on the Lean side is unchanged and remains the intellectual core.
 
@@ -523,20 +548,24 @@ Three variants were evaluated:
 - **Resolution**: `lean-bridge/generated/` now holds the full Lean bridge output from `cargo verus verify -p ddb-lock-core-verify -- -V emit-lean=...`. Four Lean files (`GeneratedBridge`, `GeneratedStandalone`, `GeneratedVCs`, `GeneratedLeslieBridge`) + bridge-IR metadata. All 18 verified Verus functions lower to Lean `def`s (for `spec fn`) or `theorem ... := by sorry` (for exec-function ensures). Multi-MB `pre_poly.sst.vir` is gitignored.
 - **Downstream Phase 2+ work**: each `by sorry` is a discharged-by-Verus obligation restated in Lean; the refinement proof discharges them via `decide`/`simp`/`unfold` tactics plus importing Verus's Z3 witnesses. See `lean-bridge/README.md` for the regeneration command and the sorry-discharge strategy.
 
-#### D3. Phase 2 refinement-proof skeleton [LANDED 2026-04-19]
+#### D3. Phase 2 refinement-proof skeleton [LANDED 2026-04-19] + `release_refines` discharge [2026-04-19]
 
-- **Scope landed**: a stand-alone Lake package at `lean-bridge/` (lakefile at `lean-bridge/lakefile.lean`, toolchain at `lean-bridge/lean-toolchain`, depends on Leslie via `require leslie from ".." / ".." / "leslie"`). `lake build` succeeds; five `sorry`s remain — one per refinement obligation.
+- **Scope landed**: a stand-alone Lake package at `lean-bridge/` (lakefile at `lean-bridge/lakefile.lean`, toolchain at `lean-bridge/lean-toolchain`, depends on Leslie via `require leslie from ".." / ".." / "leslie"`). `lake build` succeeds; **4 `sorry`s remain** as of 2026-04-19 (down from 5): `acquire_refines`, `heartbeat_refines`, and the two top theorems.
 - **Files**:
-  * `DdbLockBridge/VerusContracts.lean` — axiomatizes the three protocol contracts (`acquire_contract`, `heartbeat_contract`, `release_contract`), plus opaque Rust-side types and field projections.
-  * `DdbLockBridge/SimRel.lean` — `SimRelV2 : RustState → MsgLeaseState n → Prop` with `network_clean`, `holder_eq`, `token_eq`, `leaseActive_eq`. Helper conversions `ownerToFinN` / `rvnToNat`, and the `primaryKey` restriction (single-key refinement). Corollary `SimRelV2.no_msg_in_network` discharges the Leslie non-local gates.
-  * `DdbLockBridge/Refinement.lean` — `acquire_refines`, `heartbeat_refines`, `release_refines` skeletons with sorry proofs + rich TODO comments; `RustStep` inductive step relation; top-theorem skeletons `ddb_lock_rs_refines_msg_lease_lock` and `ddb_lock_rs_writes_serialized`.
-- **Current sorry inventory**: five — the three refinement obligations (Phase 2 continuation work) and the two top theorems (Phase 2 continuation + Phase 3 wiring into `MsgLeaseLock.msg_writes_serialized`). Each carries a multi-line TODO comment that names the next tactical move.
-- **Axiom budget**: 33 custom axioms — 3 protocol contracts + 30 structural (opaque types, Nonempty witnesses, field projections, opaque option types, conversions, primary-key singleton). Phase 3 replaces every structural axiom with concrete definitions imported from `lean-bridge/generated/GeneratedStandalone.lean` and replaces the 3 protocol contracts with the discharged theorems therein.
+  * `DdbLockBridge/VerusContracts.lean` — axiomatizes the three protocol contracts (`acquire_contract`, `heartbeat_contract`, `release_contract`), plus opaque Rust-side types and field projections. `release_contract` has two load-bearing strengthenings applied 2026-04-19: frame clause + `.ok true` CAS-pre-state witness (both derivable from the trait `update_if` / `delete_if` `Ok` ensures, restated at the refinement level so the proof doesn't re-unfold trait semantics).
+  * `DdbLockBridge/SimRel.lean` — `SimRelV2 : RustState → MsgLeaseState n → Prop` with `network_clean`, `holder_eq`, `token_eq`, `leaseActive_eq`, and (added 2026-04-19) **`nextToken_coherence`**. Helper conversions `ownerToFinN` / `rvnToNat`, and the `primaryKey` restriction (single-key refinement). Corollary `SimRelV2.no_msg_in_network` discharges the Leslie non-local gates.
+  * `DdbLockBridge/Refinement.lean` — `acquire_refines` and `heartbeat_refines` skeletons with sorry proofs + rich TODO comments; **`release_refines` fully discharged (no sorry)** as of 2026-04-19; `RustStep` inductive step relation (now carries `*_contract` body as hypothesis per 2026-04-19); top-theorem skeletons `ddb_lock_rs_refines_msg_lease_lock` and `ddb_lock_rs_writes_serialized`.
+- **Current sorry inventory (2026-04-19, post-release-discharge): four**
+  * `acquire_refines`: Phase 2 continuation. Strategy: case-split on `result`. `.err` stutters; `.ok item` fires `sendAcquireReq; processAcquire; recvAcquireResp`. The `processAcquire` gate's disjunctive hypothesis (`lockHolder = none ∨ leaseActive = false`) follows from the `acquire_contract`'s post-state (entry added at `item.stored.key`) + frame reasoning; non-trivial because a Case-2 update_if-steal path must precede with an `expireLease` stutter if the pre-state had an active (but stolen) holder. Rebuilding `SimRelV2.nextToken_coherence` after `processAcquire` (which bumps `nextToken`) requires picking `rvnToNat item.stored.rvn + 1 = nextToken + 1` — mechanical.
+  * `heartbeat_refines`: Phase 2 continuation. Same shape: fire `sendHeartbeatReq; processHeartbeat; recvHeartbeatResp`. `processHeartbeat`'s `token + 1 = nextToken` gate now discharges via `hSim.nextToken_coherence` (was the blocker in the original skeleton). Non-local gates vacuous via `no_msg_in_network`. The non-rotation of `nextToken` + the invariance of `rvnToNat lockPost.stored.rvn` (a *fresh* RVN) must match — meaning after the heartbeat, the holder's rvn changes but `nextToken` doesn't, which **violates** the original `nextToken_coherence` form. Requires either: (a) strengthening `nextToken_coherence` to reflect the current holder's rvn (not any ghost-set element); or (b) reformulating. Open question; the simple form we used for release won't survive heartbeat without adjustment.
+  * `ddb_lock_rs_refines_msg_lease_lock`: Phase 2 continuation. Standard induction on `Star RustStep`.
+  * `ddb_lock_rs_writes_serialized`: Phase 3. Wires in `MsgLeaseLock.msg_writes_serialized`.
+- **Axiom budget**: 33 custom axioms — 3 protocol contracts + 30 structural (opaque types, Nonempty witnesses, field projections, opaque option types, conversions, primary-key singleton). Phase 3 replaces every structural axiom with concrete definitions imported from `lean-bridge/generated/GeneratedStandalone.lean` and replaces the 3 protocol contracts with the discharged theorems therein. `release_refines` specifically uses only 3 standard + ~14 structural axioms (per `#print axioms`); notably it does **not** depend on `release_contract` — it takes the contract body as a hypothesis (`hCall`), so the axiom's role is purely at `RustStep.release`'s construction site.
 - **Simplifications in this skeleton (each explicit in the files)**:
   * `primaryKey : LockKey` fixes the refinement to a single distinguished key. Generalization to the full `ddb_lock_core::LockKey` domain is a family-of-simulations lift left for future work.
   * `ownerToFinN` and `rvnToNat` are axiomatized (no concrete embedding yet). Phase 3 grounds them in a registered-principal table and a `Uuid → Nat` embedding.
-  * `RustStep` holds the contract as a `True` placeholder hypothesis (documented at each constructor) — closing this needs the refinement proofs to actually consume the `*_contract` axiom, which the `sorry` branches defer.
-  * `heartbeat_refines`'s Leslie step requires `token + 1 = nextToken` inside the `processHeartbeat` gate; this is not yet captured in `SimRelV2` and will need a strengthening (`nextToken` invariant) when the sorry is discharged.
+  * `RustStep` now carries the contract body as a hypothesis (updated 2026-04-19). Construction-site consumers must supply the contract application; `acquire_contract`, `heartbeat_contract`, `release_contract` remain universally-true axioms so this is a free field.
+  * `heartbeat_refines`'s `token + 1 = nextToken` gate is now ADDRESSED (`nextToken_coherence` in `SimRelV2`), but see the open question above: `nextToken_coherence` as stated is preserved by `release`'s sub-trace (holder → none, nextToken unchanged) and by `acquire`'s sub-trace (bumps nextToken + creates holder with fresh rvn), but NOT preserved by `heartbeat` as-formulated (holder's rvn rotates to a fresh value without incrementing nextToken). Discharging `heartbeat_refines` needs either reformulation or a generation-counting strengthening.
 
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 
