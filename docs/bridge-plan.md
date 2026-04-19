@@ -459,13 +459,13 @@ Each of these is a gap in the verified protocol body. Without closing these, the
 
 ### C. Concrete impl proofs
 
-#### C1. `MemStorage` satisfies `VerifiedLockStorage`
+#### C1. `MemStorage` satisfies `VerifiedLockStorage` [CLOSED 2026-04-17]
 
 - **Real code**: `crates/ddb-lock-memory/src/storage.rs` — `Arc<Mutex<HashMap<LockKey, StoredLock>>>` with four methods.
-- **Prototype coverage**: Prototype 08's `ToyStorage` is a dummy with `#[verifier::external_body]` methods. No actual impl verified.
-- **What's missing**: Annotate real `MemStorage` to implement `VerifiedLockStorage` with a proof that each method's body satisfies the trait ensures. `AtomicInvariant` or similar machinery for the interior mutability.
-- **Where done**: **Phase 1.7 (new)**: MemStorage verification. Estimated: 1–2 weeks.
-- **Soundness impact if deferred**: Trait specs are UNVERIFIED axioms. A MemStorage bug would silently break the refinement chain.
+- **Resolution**: `crates/ddb-lock-core-verify/src/mem_impl.rs` (354 lines) defines `VerifiedMemStorage { inner: MemStorage, items: Ghost<Map<LockKey, StoredLock>> }` with a FULLY PROVEN `impl VerifiedLockStorage`. Every trait method has a real Verus body (zero `external_body` on the wrapper). The `items` ghost field is the authoritative abstract view; `ghost_items()` reads it. Each method calls a plain-Rust `do_*` helper that delegates to the underlying `MemStorage::*`, then a `proof { self.items@ = ... }` block updates the ghost state. Verus discharges the full trait ensures — including forall-k unchanged-entries clauses — from `Map`'s axioms plus the helper ensures.
+- **Trust surface**: four `assume_specification` blocks attach to plain-Rust helper functions (`do_get`/`do_put_if_absent`/`do_update_if`/`do_delete_if`), each a ~3-line delegation + type conversion. Total trust budget ≈ 12 lines, auditable by eye against `ddb-lock-memory/src/storage.rs`. Substantially less than C2's whole-trait axiom: the trait ensures (with forall quantifiers and state composition) are DERIVED rather than axiomatized.
+- **Uses**: C1 is what makes verification bind to a concrete implementation. Concurrency tests can now construct `VerifiedMemStorage`, run protocol bodies (`acquire_nonblock`, `heartbeat`, `release`) against it, and rely on V1–V6 guarantees grounded in a proven backend rather than a trust assumption.
+- **Key idioms used** (cross-reference `docs/verus-phase-1.5b-plan.md`): `assume_specification` for lifting foreign functions (same pattern as `vstd::std_specs::hash::HashMap::{new,insert,...}`); `external_type_specification` + `external_body` on `ExMemStorage(MemStorage)` to declare the foreign type opaque; `Ghost<Map<...>>` field with `open spec fn ghost_items` reading `self.items@` (same pattern as prototype 08's `ToyStorage`); `proof { self.items@ = ... }` ghost-state update after each successful action.
 
 #### C2. `DynamoDbStorage` axiomatized as `#[verifier::external_body]` [CLOSED 2026-04-17]
 
