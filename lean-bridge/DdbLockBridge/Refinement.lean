@@ -160,42 +160,107 @@ theorem release_refines
     (result : ReleaseResult)
     (mPre : MsgLeaseState n)
     (hSim : SimRelV2 hn rPre mPre)
-    -- Contract body: hypothesis form available inside `RustStep.release`.
+    -- Contract body + frame clause: hypothesis form available inside
+    -- `RustStep.release`.
     (hCall :
-      match result with
-      | .err => rPost.items = rPre.items
-      | .ok false =>
-          opts.bestEffort = true ∧ rPost.items = rPre.items
-      | .ok true =>
-          if opts.deleteOnRelease = true then
-            ¬ rPost.items.dom (lock.stored).key
-          else
-            rPost.items.dom (lock.stored).key ∧
-            (∃ sl, rPost.items (lock.stored).key = some sl ∧
-                   sl.isReleased = true ∧
+      (match result with
+        | .err => rPost.items = rPre.items
+        | .ok false =>
+            opts.bestEffort = true ∧ rPost.items = rPre.items
+        | .ok true =>
+            (∃ sl, rPre.items (lock.stored).key = some sl ∧
                    sl.owner = (lock.stored).owner ∧
-                   sl.rvn = (lock.stored).rvn)) :
+                   sl.rvn = (lock.stored).rvn) ∧
+            (if opts.deleteOnRelease = true then
+              ¬ rPost.items.dom (lock.stored).key
+            else
+              rPost.items.dom (lock.stored).key ∧
+              (∃ sl, rPost.items (lock.stored).key = some sl ∧
+                     sl.isReleased = true ∧
+                     sl.owner = (lock.stored).owner ∧
+                     sl.rvn = (lock.stored).rvn))) ∧
+      (∀ k, k ≠ (lock.stored).key → rPost.items k = rPre.items k)) :
     ∃ (mPost : MsgLeaseState n),
       Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
-  -- TODO(Phase 2 continuation):
-  --   case-split on `result`:
-  --   * `.err` or `.ok false` — storage unchanged; stutter.
-  --   * `.ok true` with `delete_on_release = true` — fire:
-  --       .sendReleaseReq p
-  --       .processRelease p (rvnToNat lock.stored.rvn)
-  --       .recvReleaseResp p (rvnToNat lock.stored.rvn)
-  --     where p = ownerToFinN n hn lock.stored.owner.
-  --     `processRelease` gate needs `lockHolder = some p ∧ leaseActive = true
-  --     ∧ token + 1 = nextToken`, from the sim-relation and a nextToken inv.
-  --     `recvReleaseResp` gate needs `releaseResp p token ∈ network`
-  --     (provided by processRelease step), `myToken p = token` (from
-  --     `token_eq`), and `∀ t, heartbeatResp p t ∉ network` (vacuous).
-  --   * `.ok true` with `delete_on_release = false` — soft-release. The
-  --     Rust post-state has `items[k] = some { is_released := true, … }`.
-  --     By the definition of `rustHolder`, this is the same as "no holder"
-  --     on the Leslie side, so the same `sendReleaseReq; processRelease;
-  --     recvReleaseResp` sub-trace works.
-  sorry
+  -- Unpack the contract into the point-wise ensures and the frame clause.
+  obtain ⟨hEnsures, hFrame⟩ := hCall
+  -- Stutter helper: if `rPost.items primaryKey = rPre.items primaryKey`, then
+  -- `rustHolder rPost = rustHolder rPre`, and `SimRelV2` transfers from
+  -- `rPre` to `rPost` at the unchanged abstract state `mPre`.
+  have stutter : ∀ (h : rPost.items primaryKey = rPre.items primaryKey),
+      SimRelV2 hn rPost mPre := by
+    intro hItemsPrimary
+    have hHolder : rustHolder rPost = rustHolder rPre := by
+      unfold rustHolder
+      rw [hItemsPrimary]
+    refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_⟩
+    · rw [hHolder]; exact hSim.holder_eq
+    · intro sl hSl; rw [hHolder] at hSl; exact hSim.token_eq sl hSl
+    · rw [hHolder]; exact hSim.leaseActive_eq
+    · intro sl hSl; rw [hHolder] at hSl; exact hSim.nextToken_coherence sl hSl
+  -- Case-split on the result.
+  cases hr : result with
+  | err =>
+    -- `hEnsures : rPost.items = rPre.items`.
+    rw [hr] at hEnsures
+    refine ⟨mPre, Star.refl, ?_⟩
+    apply stutter
+    rw [hEnsures]
+  | ok didAct =>
+    cases hDid : didAct with
+    | false =>
+      -- `hEnsures : opts.bestEffort = true ∧ rPost.items = rPre.items`.
+      rw [hr, hDid] at hEnsures
+      refine ⟨mPre, Star.refl, ?_⟩
+      apply stutter
+      rw [hEnsures.2]
+    | true =>
+      -- Successful release. Sub-case on whether `lock.stored.key = primaryKey`.
+      by_cases hKey : (lock.stored).key = primaryKey
+      · -- Primary-key release: fire the Leslie `sendReleaseReq; processRelease;
+        -- recvReleaseResp` sub-trace. Deferred to continuation — needs the
+        -- state-construction and gate-discharge work outlined in the TODO
+        -- below.
+        --
+        -- TODO(Phase 2 continuation — §6 Obligation 3 `.ok true` subcase):
+        --   The sub-trace construction is:
+        --     Star.step ⟨sendReleaseReq p, …⟩
+        --       (Star.step ⟨processRelease p token, …⟩
+        --         (Star.single ⟨recvReleaseResp p token, …⟩))
+        --   with `p = ownerToFinN n hn lock.stored.owner` and
+        --   `token = rvnToNat lock.stored.rvn`. Gates:
+        --     * `sendReleaseReq` — unguarded (always fires).
+        --     * `processRelease` — needs
+        --         - `Msg.releaseReq p token ∈ network`: provided by
+        --           the `sendReleaseReq` step's transition.
+        --         - `lockHolder = some p ∧ leaseActive = true`:
+        --           follows from `hSim.holder_eq` + the pre-state having
+        --           a non-released entry at `primaryKey` with owner
+        --           `lock.stored.owner` and rvn `lock.stored.rvn`
+        --           (needed pre-cond — not currently in the release
+        --           contract; must be lifted from the CAS semantics of
+        --           `update_if` / `delete_if` or added as a
+        --           `release_contract` strengthening).
+        --         - `token + 1 = nextToken`: from
+        --           `hSim.nextToken_coherence` applied to that entry.
+        --     * `recvReleaseResp` — gates are
+        --         `releaseResp p token ∈ network` (from processRelease),
+        --         `myToken p = token` (from `hSim.token_eq`), and
+        --         `∀ t, Msg.heartbeatResp p t ∉ network` (vacuous via
+        --         `hSim.no_msg_in_network`).
+        --   Rebuilding `SimRelV2` on the post-state: the `processRelease`
+        --   transition sets `lockHolder := none` and `leaseActive := false`;
+        --   `rustHolder rPost = none` (either `¬ rPost.items.dom key`
+        --   giving `none` branch of `rustHolder`, or `isReleased = true`
+        --   giving the same). `nextToken_coherence` is vacuously true
+        --   when `rustHolder rPost = none`.
+        sorry
+      · -- Non-primary-key release: the frame clause gives
+        -- `rPost.items primaryKey = rPre.items primaryKey`, so this is a
+        -- Leslie stutter.
+        refine ⟨mPre, Star.refl, ?_⟩
+        apply stutter
+        exact hFrame primaryKey (fun h => hKey h.symm)
 
 /-! ## Top theorem: trace refinement
 
@@ -277,19 +342,23 @@ inductive RustStep : RustState → RustState → Prop where
       (r : ReleaseResult)
       -- Contract body from `VerusContracts.release_contract`.
       (hContract :
-        match r with
-        | .err => post.items = pre.items
-        | .ok false =>
-            opts.bestEffort = true ∧ post.items = pre.items
-        | .ok true =>
-            if opts.deleteOnRelease = true then
-              ¬ post.items.dom (lock.stored).key
-            else
-              post.items.dom (lock.stored).key ∧
-              (∃ sl, post.items (lock.stored).key = some sl ∧
-                     sl.isReleased = true ∧
+        (match r with
+          | .err => post.items = pre.items
+          | .ok false =>
+              opts.bestEffort = true ∧ post.items = pre.items
+          | .ok true =>
+              (∃ sl, pre.items (lock.stored).key = some sl ∧
                      sl.owner = (lock.stored).owner ∧
-                     sl.rvn = (lock.stored).rvn)) :
+                     sl.rvn = (lock.stored).rvn) ∧
+              (if opts.deleteOnRelease = true then
+                ¬ post.items.dom (lock.stored).key
+              else
+                post.items.dom (lock.stored).key ∧
+                (∃ sl, post.items (lock.stored).key = some sl ∧
+                       sl.isReleased = true ∧
+                       sl.owner = (lock.stored).owner ∧
+                       sl.rvn = (lock.stored).rvn))) ∧
+        (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k)) :
       RustStep pre post
 
 /-- Top theorem skeleton. Proves that every Rust trace admits a matching

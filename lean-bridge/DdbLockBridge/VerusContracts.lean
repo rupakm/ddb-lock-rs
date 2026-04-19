@@ -241,23 +241,46 @@ axiom release_contract
     (lock : LockItem)
     (opts : ReleaseOptions)
     (r : ReleaseResult) :
-    -- Source: release.rs:41-70.
-    match r with
-    | .err => post.items = pre.items
-    | .ok false =>
-        -- best-effort soft-failure: storage unchanged.
-        opts.bestEffort = true ∧ post.items = pre.items
-    | .ok true =>
-        if opts.deleteOnRelease = true then
-          -- V5 hard-delete: key removed.
-          ¬ post.items.dom (lock.stored).key
-        else
-          -- V5 soft-release: row marked `is_released=true`, owner+rvn preserved.
-          post.items.dom (lock.stored).key ∧
-          (∃ sl, post.items (lock.stored).key = some sl ∧
-                 sl.isReleased = true ∧
+    -- Source: release.rs:41-70 (point-specific ensures) plus the
+    -- *frame clause* that falls out of `delete_if` / `update_if`
+    -- (storage.rs:190-193 for update_if, 210-213 for delete_if): keys
+    -- other than `lock.stored.key` are preserved verbatim. This is
+    -- implicit in the Rust `release` body (no other keys are touched)
+    -- and explicit in the trait ensures; we restate it here as a
+    -- top-level conjunct so the refinement proof does not need to
+    -- re-unfold the Verus trait semantics.
+    (match r with
+      | .err => post.items = pre.items
+      | .ok false =>
+          -- best-effort soft-failure: storage unchanged.
+          opts.bestEffort = true ∧ post.items = pre.items
+      | .ok true =>
+          -- Pre-state CAS witness: `release` succeeds only through a
+          -- `delete_if` or `update_if` whose `Ok` ensures include:
+          -- `pre.items.dom(lock.stored.key) ∧
+          --  pre.items[lock.stored.key].rvn = lock.stored.rvn ∧
+          --  pre.items[lock.stored.key].owner = lock.stored.owner`
+          -- (storage.rs:185-189 for update_if, 206-209 for delete_if).
+          -- This is not an explicit release.rs ensures clause but is a
+          -- load-bearing consequence of the trait CAS semantics; we
+          -- restate it here so the refinement proof does not need to
+          -- re-derive it. Note: `isReleased` is NOT checked by the CAS,
+          -- so the pre-state entry may already be soft-released.
+          (∃ sl, pre.items (lock.stored).key = some sl ∧
                  sl.owner = (lock.stored).owner ∧
-                 sl.rvn = (lock.stored).rvn)
+                 sl.rvn = (lock.stored).rvn) ∧
+          (if opts.deleteOnRelease = true then
+            -- V5 hard-delete: key removed.
+            ¬ post.items.dom (lock.stored).key
+          else
+            -- V5 soft-release: row marked `is_released=true`, owner+rvn preserved.
+            post.items.dom (lock.stored).key ∧
+            (∃ sl, post.items (lock.stored).key = some sl ∧
+                   sl.isReleased = true ∧
+                   sl.owner = (lock.stored).owner ∧
+                   sl.rvn = (lock.stored).rvn))) ∧
+    -- Frame clause: non-target keys unchanged.
+    (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k)
 
 /-! ## Conversion axioms
 
