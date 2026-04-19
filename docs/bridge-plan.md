@@ -503,10 +503,10 @@ Three variants were evaluated:
 
 **Upstream issue to file (not a blocker here):** cargo-verus should pass `--features` / `--no-default-features` / `--all-features` through to the `cargo metadata` call, not just to the downstream `cargo build`. Fix is a ~4-line edit to `source/cargo-verus/src/subcommands.rs:204-272` (lift the features push out of the `!for_cargo_metadata` guard). File when convenient; does not block any Phase 1 work under variant 3.
 
-#### D2. `verus -V emit-lean` smoke test
+#### D2. `verus -V emit-lean` smoke test [CLOSED 2026-04-17]
 
-- **Current state**: `emit-lean` was demonstrated on prototype 05. Not yet done on prototypes 10–13.
-- **Where done**: Phase 1.9 (new): emit Lean artifacts for all of 11/12/13 (or the in-place versions), commit them as `lean-bridge/generated/*.lean`. Estimated: 1 day.
+- **Resolution**: `lean-bridge/generated/` now holds the full Lean bridge output from `cargo verus verify -p ddb-lock-core-verify -- -V emit-lean=...`. Four Lean files (`GeneratedBridge`, `GeneratedStandalone`, `GeneratedVCs`, `GeneratedLeslieBridge`) + bridge-IR metadata. All 18 verified Verus functions lower to Lean `def`s (for `spec fn`) or `theorem ... := by sorry` (for exec-function ensures). Multi-MB `pre_poly.sst.vir` is gitignored.
+- **Downstream Phase 2+ work**: each `by sorry` is a discharged-by-Verus obligation restated in Lean; the refinement proof discharges them via `decide`/`simp`/`unfold` tactics plus importing Verus's Z3 witnesses. See `lean-bridge/README.md` for the regeneration command and the sorry-discharge strategy.
 
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 
