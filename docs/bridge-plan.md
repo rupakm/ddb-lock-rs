@@ -6,7 +6,8 @@
 
 **Revision history.**
 - v1 (commit `2b62390`): proposed porting `ddb-lock-core::protocol` to a parallel `ddb-lock-core-verus/` crate with a `state_machine!` wrapper for storage.
-- **v2 (this revision)**: discards the port. Verify `ddb-lock-core` **in place** with Verus annotations on the existing trait and protocol functions. The port was over-cautious; it followed the `e2e-demo` pattern (which wrote Verus from scratch because OTR had no prior Rust), but our Rust was already designed Verus-compatible. No parallel codebase, no Rust-Verus sync burden, no `state_machine!` wrapper needed — trait methods with `requires`/`ensures` specs are sufficient.
+- v2 (commit `3b17970`): discarded the port. Verify `ddb-lock-core` **in place** with Verus annotations on the existing trait and protocol functions. Also committed a 7-part prototype (`verus-prototype/`) validating the trait-annotation pattern.
+- **v3 (this revision)**: restores the Lean-direct VC-proof escape hatch that v2 accidentally dropped. Adds a tiered architecture (§5) where Tier 1 trusts Z3 on most VCs, Tier 2 proves individual stubborn VCs in Lean using mathlib + `VerusMap`/`VerusSeq` abstractions, Tier 3 replaces Z3 entirely. Escape-hatch viability verified by running `verus -V emit-lean` on `verus-prototype/05_storage_skeleton.rs` and confirming that `GeneratedStandalone.lean` (function contracts) and `GeneratedVCs.lean` (per-SMT-query VCs) are emitted as Lean theorems with `by sorry` — concrete, mathlib-approachable Lean, even for trait-generic callers.
 
 ## 1. Where to cut the Rust implementation
 
@@ -147,16 +148,46 @@ fn acquire_verus(pre: LockStorageMachine::State, owner: OwnerName, opts: Acquire
 
 Analogous `ensures` for `heartbeat_verus` (with V4) and `release_verus` (with V5). These are exactly the clauses Verus hands to Z3 to discharge.
 
-## 5. How we extract VCs
+## 5. How we extract VCs — tiered architecture
 
-Pipeline:
+The plan supports three escalating levels of trust reduction. Each tier is strictly stronger; pick based on what the project needs and what Z3 does in practice.
 
-1. **Annotate `ddb-lock-core` in place**. Add `verus! { ... }` blocks around the trait definitions and protocol functions. Gate the whole thing behind a Cargo feature `verus` so `cargo build --no-default-features` compiles untouched and `cargo build --features verus` is fed to `verus`.
-2. **Run `verus verify --features verus`**. Verus: Rust AST → VIR → pre-poly VIR-SST → AIR → SMT (Z3). Either all VCs discharge or we debug.
-3. **Hand-axiomatize Verus's conclusions in Lean** (skip `vir_to_lean`). Write `ddb-lock-rs/lean-bridge/VerusContracts.lean` — ~50 lines of Lean `axiom` declarations, each transcribing one `ensures` clause from the Verus annotations. Reviewing these axioms is a reading-for-consistency exercise, not a proof.
-4. **Hand-write `ddb-lock-rs/lean-bridge/Refinement.lean`** — the analog of `e2e-demo/05_refinement.lean`. Consumes the axioms from step 3.
+**Tier 1 — Z3-trusting fast path.** Most Verus users live here.
+1. Annotate `ddb-lock-core` in place. Add `verus! { ... }` blocks around trait definitions and protocol functions. Gate behind a Cargo feature `verus` so `cargo build` ignores them and `verus verify --features verus` processes them.
+2. Run `verus verify`. VCs go to Z3. Expect most to discharge.
+3. Hand-axiomatize the `ensures` clauses in Lean as ~50 lines of `axiom` declarations in `lean-bridge/VerusContracts.lean`. Build the refinement proof on those axioms.
 
-`vir_to_lean` is intentionally skipped: it handles generics opaquely (see §8 risks in v1 of this plan), and hand-axiomatizing ~3 protocol functions worth of `ensures` is cheaper than wrestling with the tooling. Step 3 produces a small, audit-friendly trusted-axiom file; we can always swap it for `vir_to_lean` output later if the tooling catches up.
+Trust base: Verus compiler + Z3 + Rust compiler + Lean kernel.
+
+**Tier 2 — Z3 escape hatch for stubborn VCs.** Use when Z3 fails on specific obligations.
+1. Same as Tier 1 up to `verus verify`. If Z3 fails on VC N of function F:
+2. Run `verus -V emit-lean=lean-bridge/generated/ --features verus ...`. Emits:
+   - `GeneratedBridge.lean` — `VerusMap`, `VerusSeq`, `VerusSet`, opaque wrappers (~100 lines).
+   - `GeneratedStandalone.lean` — every function's `ensures` as a Lean theorem with `by sorry` (typically ~5 lines per function).
+   - `GeneratedVCs.lean` — every AIR VC (the SMT queries Verus would have sent Z3) as a Lean theorem with `by sorry`.
+3. For the failing VC, replace `sorry` with a real Lean proof using mathlib tactics and reasoning over `VerusMap` (which is `α → Option β`), `VerusSeq` (`List α`), etc.
+4. Use the proven `GeneratedStandalone.lean` theorem in place of the Tier 1 axiom for that function.
+
+Trust base: Verus compiler + Z3 (for VCs still discharged by it) + Rust compiler + Lean kernel. The STUBBORN VC no longer trusts Z3.
+
+**Tier 3 — Full Lean replacement, no Z3 trust.** Maximum assurance.
+Same mechanics as Tier 2, but prove EVERY VC in Lean. Expensive but eliminates Z3 from the trust base entirely.
+
+Trust base: Verus compiler + Rust compiler + Lean kernel.
+
+### The escape hatch works on our trait-generic code
+
+Verified experimentally by running `-V emit-lean` on `verus-prototype/05_storage_skeleton.rs`:
+- `GeneratedStandalone.lean` emits ensures for `LockStorage::{get, put_if_absent, update_if, delete_if}` and `toy_acquire_new_only` — five theorems with `by sorry`, each expressing the post-state in terms of `verusMapDom`, `verusMapInsert`, `verusMapIndex`, `verusMapRemove`, `verusSetContains`. All concrete Lean — proveable given enough mathlib.
+- `GeneratedVCs.lean` emits 3 per-SMT-query VCs for the same file (2 auto-clones + the toy acquire). Bigger, uglier, but still concrete Lean.
+
+The trait-generic worry from v1 applied only to `vir_to_lean`'s **state-machine emission** path, not the VC / contract emission path. AIR VCs are post-monomorphization SMT-level formulas — they syntactically lower into Lean without depending on original Rust structure.
+
+### Practical usage
+
+Default practice: Tier 1. If a specific `ensures` becomes a problem (Verus times out, Z3 gets stuck), escalate only that function to Tier 2 by proving its per-function contract in Lean. Don't commit to Tier 3 unless there's a specific reason (e.g., a safety-critical deployment that needs to audit-trail every obligation).
+
+Store emitted files under `lean-bridge/generated/` and commit them. Regenerate by rerunning `verus -V emit-lean` whenever the source or contracts change. Rerunning overwrites, so any hand-proved `sorry → by tactic` replacements must be applied via `git` conflict resolution or a patch file — standard discipline.
 
 ## 6. Refinement-proof outline
 
@@ -241,7 +272,8 @@ theorem ddb_lock_rs_writes_serialized :
 | Annotate `ddb-lock-core::protocol::{acquire, heartbeat, release}` with `requires`/`ensures` encoding V1–V6 | 3–5 days | Same crate, same files, Verus verifies under `--features verus` |
 | Annotate `MemStorage` impl with proof of trait satisfaction | 1–2 days | `ddb-lock-memory/src/storage.rs` with Verus proof body |
 | Mark `DynamoDbStorage` as `#[verifier::external_body]` + axiom for conditional-write semantics | hours | Small axiom file |
-| Hand-axiomatize Verus `ensures` in `lean-bridge/VerusContracts.lean` | 1–2 days | ~50-line Lean axiom file |
+| Hand-axiomatize Verus `ensures` in `lean-bridge/VerusContracts.lean` (Tier 1) — or run `verus -V emit-lean` and accept `GeneratedStandalone.lean` theorems as axioms | 1–2 days | ~50-line Lean axiom file OR ~100-line generated contract file |
+| *[Optional]* Tier 2 escalation: prove specific VCs in Lean if Z3 fails | 1–3 days per stubborn VC | Partial `GeneratedVCs.lean` with `sorry`s replaced by proofs |
 | Write `SimRel_v2` + representation mapping | 1 week | `lean-bridge/SimRel.lean` |
 | Prove Obligations 1–3 | 2–3 weeks | `lean-bridge/Refinement.lean` |
 | Tie the top theorem | 1–2 days | `ddb_lock_rs_writes_serialized` |
