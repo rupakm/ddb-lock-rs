@@ -70,6 +70,16 @@ axiom StoredLock.owner : StoredLock → OwnerName
 axiom StoredLock.rvn : StoredLock → Rvn
 axiom StoredLock.isReleased : StoredLock → Bool
 
+/-- Ghost lease-token stamp written by `acquire_nonblock` /
+    `heartbeat` at the Verus layer (see
+    `ddb-lock-core-verify/src/storage.rs`'s `StoredLock.lease_token:
+    Ghost<nat>`). Acquire stamps a new row with the pre-acquire value of
+    `RustState.nextLeaseToken`; heartbeat preserves the pre-lock row's
+    stamp under RVN rotation. This is the field projection that lets
+    `SimRelV2` bind its token/next-token coherence fields to a concrete
+    nat rather than a trusted `rvnToNat` axiom. -/
+axiom StoredLock.leaseToken : StoredLock → Nat
+
 axiom LockItem.stored : LockItem → StoredLock
 axiom LockItem.acquiredAt : LockItem → Instant
 
@@ -107,6 +117,13 @@ structure RustState where
   -- Kept as `Nat` for now (principal indices in MsgLeaseLock are `Fin n`;
   -- the conversion happens in `SimRel.lean`).
   currentPrincipal : Nat
+  -- Ghost lease-token counter. Mirror of the Verus trait spec fn
+  -- `VerifiedLockStorage::ghost_next_lease_token() -> nat`
+  -- (`ddb-lock-core-verify/src/storage.rs`). Every successful
+  -- `acquire_nonblock` / takeover `update_if` bumps it by one and
+  -- stamps the new row with the pre-bump value; heartbeat / soft-
+  -- release / delete leave it unchanged.
+  nextLeaseToken : Nat
 
 /-! ## `acquire_nonblock` contract
 
@@ -170,7 +187,7 @@ axiom acquire_contract
     --     no storage mutation happens. So in every branch, non-target
     --     keys are preserved.
     (match r with
-      | .err => post.items = pre.items
+      | .err => post.items = pre.items ∧ post.nextLeaseToken = pre.nextLeaseToken
       | .ok item =>
           post.items.dom item.stored.key ∧
           post.items item.stored.key = some item.stored ∧
@@ -192,7 +209,15 @@ axiom acquire_contract
           -- (storage.rs:185). The `Ok(Some(_))` active-lock arm (acquire.rs:151)
           -- returns `Err`, so it cannot reach this branch.
           (pre.items item.stored.key = none ∨
-           ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true)) ∧
+           ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
+          -- Ghost lease-token stamp & counter bump (Phase 3 D soundness
+          -- fix; see `docs/bridge-plan.md` §12 D3). Mirror of the
+          -- `acquire_nonblock` Ok-branch ensures in
+          -- `ddb-lock-core-verify/src/protocol/acquire.rs`:
+          --   item.stored.lease_token@ == old(storage).ghost_next_lease_token()
+          --   storage.ghost_next_lease_token() == old + 1
+          item.stored.leaseToken = pre.nextLeaseToken ∧
+          post.nextLeaseToken = pre.nextLeaseToken + 1) ∧
     -- Frame clause: non-target keys preserved. For `.err` this is
     -- implied by `post.items = pre.items` above; we restate it so the
     -- refinement proof has a uniform handle on frame regardless of result.
@@ -238,10 +263,12 @@ axiom heartbeat_contract
     (match r with
       | .err =>
           postStorage.items = preStorage.items ∧
+          postStorage.nextLeaseToken = preStorage.nextLeaseToken ∧
           postLock = preLock
       | .leaseExpired =>
           preLock.isExpiredSpec now ∧
           postStorage.items = preStorage.items ∧
+          postStorage.nextLeaseToken = preStorage.nextLeaseToken ∧
           postLock = preLock
       | .ok =>
           -- V4: ownership preserved, RVN rotated, lease timestamp refreshed.
@@ -266,12 +293,32 @@ axiom heartbeat_contract
           -- Source: `ddb-lock-core-verify/src/storage.rs:185-189` via
           -- `heartbeat.rs:112` call site. Load-bearing for the Leslie
           -- sub-trace's `processHeartbeat` / `recvHeartbeatResp` gates.
+          --
+          -- Phase 3 D (2026-04-19): the CAS witness is strengthened to
+          -- also expose the pre-state row's `leaseToken`. This is the
+          -- Verus-side protocol-level precondition: when the domain
+          -- contains the key and rvn+owner match, the stored row's
+          -- lease_token stamp equals `preLock.stored.leaseToken` — see
+          -- `heartbeat.rs`'s `requires` clause. Load-bearing for the
+          -- Lean proof that SimRelV2's `token_eq` / `nextToken_coherence`
+          -- transfer across a heartbeat rotation without a bridge axiom.
           (∃ sl, preStorage.items (preLock.stored).key = some sl ∧
                  sl.owner = (preLock.stored).owner ∧
-                 sl.rvn = (preLock.stored).rvn) ∧
+                 sl.rvn = (preLock.stored).rvn ∧
+                 sl.leaseToken = (preLock.stored).leaseToken) ∧
           -- Post-storage contains the new stored value at the same key.
           postStorage.items.dom (postLock.stored).key ∧
-          postStorage.items (postLock.stored).key = some (postLock.stored)) ∧
+          postStorage.items (postLock.stored).key = some (postLock.stored) ∧
+          -- Ghost lease-token preservation (Phase 3 D soundness fix):
+          -- heartbeat rotates RVN but preserves the lease_token stamp
+          -- AND the `nextLeaseToken` counter. Mirror of the `heartbeat`
+          -- Ok-branch ensures in
+          -- `ddb-lock-core-verify/src/protocol/heartbeat.rs`:
+          --   lock.stored.lease_token == old(lock).stored.lease_token
+          --   storage.ghost_next_lease_token()
+          --       == old(storage).ghost_next_lease_token()
+          (postLock.stored).leaseToken = (preLock.stored).leaseToken ∧
+          postStorage.nextLeaseToken = preStorage.nextLeaseToken) ∧
     -- Frame clause (added 2026-04-19): non-target keys unchanged.
     (∀ k, k ≠ (preLock.stored).key → postStorage.items k = preStorage.items k) ∧
     (∀ x, preStorage.usedRvns x → postStorage.usedRvns x)
@@ -339,7 +386,11 @@ axiom release_contract
                    sl.owner = (lock.stored).owner ∧
                    sl.rvn = (lock.stored).rvn))) ∧
     -- Frame clause: non-target keys unchanged.
-    (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k)
+    (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k) ∧
+    -- Ghost counter preservation (Phase 3 D): release never bumps the
+    -- lease-token counter (delete_if and soft-release update_if both
+    -- preserve it per the trait ensures).
+    post.nextLeaseToken = pre.nextLeaseToken
 
 /-! ## Conversion axioms
 

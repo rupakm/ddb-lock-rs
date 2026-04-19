@@ -100,10 +100,21 @@ structure SimRelV2 {n : Nat} (hn : n ≥ 1) (r : RustState) (m : MsgLeaseState n
     | some sl => m.lockHolder = some (ownerToFinN n hn sl.owner)
 
   /-- Token correspondence: if an active lock is held, its Leslie token
-      is the `Nat` image of the Rust `rvn`. -/
+      is the holder's ghost `leaseToken` stamp.
+
+      Phase 3 D (2026-04-19): this field was originally
+      `m.myToken ... = rvnToNat sl.rvn` — appealing to the trusted
+      `rvnToNat : Rvn → Nat` axiom. It is now a provable field
+      projection: `sl.leaseToken` is a spec-level getter on
+      `StoredLock` mirroring the Verus ghost counter stamp. The
+      contract axioms pin this stamp at acquire (`item.stored.leaseToken
+      = pre.nextLeaseToken`) and preserve it across heartbeat
+      rotations (`postLock.stored.leaseToken = preLock.stored.leaseToken`),
+      so the bridge invariants about fresh RVNs and the heartbeat RVN
+      rotation are provable theorems rather than axioms. -/
   token_eq :
     ∀ sl, rustHolder r = some sl →
-          m.myToken (ownerToFinN n hn sl.owner) = rvnToNat sl.rvn
+          m.myToken (ownerToFinN n hn sl.owner) = sl.leaseToken
 
   /-- `leaseActive` corresponds to "Rust storage has a non-released
       entry at `primaryKey`". -/
@@ -111,28 +122,30 @@ structure SimRelV2 {n : Nat} (hn : n ≥ 1) (r : RustState) (m : MsgLeaseState n
     m.leaseActive = (match rustHolder r with | none => false | some _ => true)
 
   /-- `nextToken` coherence: if the primary key has an active holder, the
-      Leslie `nextToken` is one past the holder's Rust-rvn-token, i.e.
-      `rvnToNat sl.rvn + 1 = m.nextToken`. This is the invariant that
-      `processRelease` / `processHeartbeat` gates require (`token + 1 =
-      s.nextToken`).
+      Leslie `nextToken` is one past the holder's ghost `leaseToken`
+      stamp, i.e. `sl.leaseToken + 1 = m.nextToken`.
 
-      Stretch goal from `docs/bridge-plan.md` §12 D3: the strict
-      preservation of this invariant across the three Leslie sub-traces
-      we fire (and across the `expireLease` stutter) falls out from the
-      Leslie step semantics — none of `sendReleaseReq`, `processRelease`,
-      `recvReleaseResp`, `sendHeartbeatReq`, `processHeartbeat`,
-      `recvHeartbeatResp`, `sendAcquireReq`, `recvAcquireResp` touch
-      `nextToken` except `processAcquire` (which bumps it and creates a
-      fresh holder simultaneously, preserving the relation).
-
-      The Rust-side counterpart — ensuring that every successful
-      `acquire_nonblock` result's `rvnToNat item.stored.rvn + 1` matches
-      the post-state's abstract `nextToken` — is the content of
-      `acquire_refines`' `.ok` branch, which must rebuild this field of
-      `SimRelV2` after firing its three-step Leslie sub-trace. -/
+      Phase 3 D (2026-04-19): refactored from `rvnToNat sl.rvn + 1` to
+      `sl.leaseToken + 1` in step with `token_eq`. The content is the
+      same — it's the invariant the `processRelease` / `processHeartbeat`
+      gates need — but it is now grounded in a provable field
+      projection rather than a trusted name-space embedding. -/
   nextToken_coherence :
     ∀ sl, rustHolder r = some sl →
-          rvnToNat sl.rvn + 1 = m.nextToken
+          sl.leaseToken + 1 = m.nextToken
+
+  /-- `nextToken`-to-counter coherence (Phase 3 D, 2026-04-19): the
+      Leslie abstract `nextToken` equals the Rust ghost counter
+      `r.nextLeaseToken`. This is the refinement-layer invariant that
+      lets the acquire proof conclude `item.stored.leaseToken + 1 =
+      mPost.nextToken` from the contract's `item.stored.leaseToken =
+      pre.nextLeaseToken` plus the Leslie sub-trace's
+      `mPost.nextToken = mPre.nextToken + 1`. It replaces the Phase 2
+      `rvn_fresh_matches_nextToken` bridge axiom with a provable
+      SimRelV2 field (bootstrapped at initial state, preserved across
+      each `RustStep` by the per-call refinement proofs). -/
+  nextToken_counter :
+    r.nextLeaseToken = m.nextToken
 
 /-! ## Discharged non-local gates — note
 
