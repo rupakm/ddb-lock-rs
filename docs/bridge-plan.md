@@ -452,13 +452,10 @@ Each of these is a gap in the verified protocol body. Without closing these, the
 - **Where done**: Phase 1.5 for the semantic fields; `reentrant`/`additional_attrs` remain above the cut.
 - **Soundness impact if deferred**: `replace_data=true` path is not covered.
 
-#### B6. Fresh-RVN integration [HIGH PRIORITY]
+#### B6. Fresh-RVN integration [CLOSED 2026-04-17]
 
 - **Real code**: `build_new()` and `take_over()` in `acquire.rs` call `Rvn::new()` which is `Uuid::v4()`. Every acquire/heartbeat success produces a fresh RVN.
-- **Prototype coverage**: Prototype 07 validates the ghost-Set pattern in isolation. Prototypes 10–13 take `fresh_rvn: u64` as parameter — the caller is RESPONSIBLE for freshness, not the function itself.
-- **What's missing**: Integrate the ghost-Set freshness pattern INTO the verified acquire/heartbeat bodies so they prove "the RVN I just returned is not one ever used before."
-- **Where done**: Phase 1.5. Add a `RvnGen` ghost-tracker field to the trait or thread through protocol functions. Estimated: 2–3 days.
-- **Soundness impact if deferred**: V2 (fresh RVN on acquire/heartbeat) is NOT verified in the prototypes — it's assumed via the caller's contract. If we never integrate, V2 never gets checked. Leslie's `msg_writes_serialized` relies on this for token-monotonicity.
+- **Resolution**: `crates/ddb-lock-core-verify/src/rvn.rs` adds `RvnGen` (ghost `Set<u64>` history). `acquire_nonblock` and `heartbeat` now take `gen: &mut RvnGen` and call `gen.fresh()` internally; their `ensures` include `!old(gen).used@.contains(rvn) && gen.used@.contains(rvn)`, discharging V2 inside the verified body. `release` is unaffected (RVN doesn't rotate). Remaining: hook `RvnGen` into the Phase 1.7 `MemStorage` impl proof so it sees the real `Uuid::new_v4()` call.
 
 ### C. Concrete impl proofs
 

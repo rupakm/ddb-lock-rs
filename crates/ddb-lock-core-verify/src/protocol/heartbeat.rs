@@ -17,6 +17,7 @@
 
 use vstd::prelude::*;
 
+use crate::rvn::RvnGen;
 use crate::storage::{LockItem, StoredLock, StorageError, VerifiedLockStorage};
 
 verus! {
@@ -30,18 +31,21 @@ pub enum HeartbeatError {
 }
 
 /// Rotate the RVN on a held lock. On success, both the storage entry and
-/// the caller's handle are updated in place to the fresh RVN. On CCF (lock
-/// stolen or deleted), the handle is left untouched and `OwnershipLost` is
-/// returned.
+/// the caller's handle are updated in place to a fresh RVN drawn from
+/// `gen`. On CCF (lock stolen or deleted), the handle is left untouched
+/// and `OwnershipLost` is returned.
 ///
-/// # Caller obligation
+/// # Freshness (V2)
 ///
-/// `fresh_rvn` MUST be freshly generated (bridge-plan.md §12 B6 — will be
-/// internalized in Phase 1.5).
+/// Heartbeat draws the new RVN from `gen.fresh()` which Verus trusts as
+/// never-seen-before (bridge-plan.md §12 B6). On Err, `gen` may still have
+/// been advanced if the fresh call happened before CCF — this is fine
+/// because freshness is a one-way predicate: a value drawn but not used
+/// just stays in the history.
 pub fn heartbeat<S: VerifiedLockStorage>(
     storage: &mut S,
+    gen: &mut RvnGen,
     lock: &mut LockItem,
-    fresh_rvn: u64,
     now_ns: u64,
 ) -> (r: Result<(), HeartbeatError>)
     ensures
@@ -50,17 +54,23 @@ pub fn heartbeat<S: VerifiedLockStorage>(
             Err(_) => storage.ghost_items() == old(storage).ghost_items(),
             Ok(()) => true,
         },
-        // On Ok, lock handle is unchanged EXCEPT rvn (→ fresh_rvn) and
+        // On Ok, lock handle is unchanged EXCEPT rvn (fresh) and
         // acquired_at (→ now_ns). On error, handle is completely unchanged.
         match r {
             Ok(()) => lock.stored.key == old(lock).stored.key
                    && lock.stored.owner == old(lock).stored.owner
                    && lock.stored.lease_ms == old(lock).stored.lease_ms
                    && lock.stored.is_released == old(lock).stored.is_released
-                   && lock.stored.rvn == fresh_rvn
                    && lock.acquired_at == now_ns,
             Err(_) => lock.stored == old(lock).stored
                    && lock.acquired_at == old(lock).acquired_at,
+        },
+        // V2: on Ok, the new RVN was never before produced by gen AND is
+        // now recorded in gen's history.
+        match r {
+            Ok(()) => !old(gen).used@.contains(lock.stored.rvn)
+                   && gen.used@.contains(lock.stored.rvn),
+            Err(_) => true,
         },
         // V4: on Ok, storage at lock.key now reflects the new RVN + same
         // owner/key/etc. The CAS that succeeded means pre-storage had the
@@ -83,6 +93,7 @@ pub fn heartbeat<S: VerifiedLockStorage>(
         return Err(HeartbeatError::OwnershipLost);
     }
 
+    let fresh_rvn = gen.fresh();
     let new_stored = StoredLock {
         rvn: fresh_rvn,
         ..lock.stored

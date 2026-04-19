@@ -14,6 +14,7 @@
 
 use vstd::prelude::*;
 
+use crate::rvn::RvnGen;
 use crate::storage::{LockKey, LockItem, StoredLock, StorageError, VerifiedLockStorage};
 
 verus! {
@@ -63,8 +64,9 @@ pub fn build_new(
 /// Non-blocking acquire. One-shot attempt; no polling. Handles the three
 /// cases in one place:
 ///
-/// - **Case 1** (`get` returns `None`): try `put_if_absent`. CCF → raced,
-///   return `NotAvailable`. Other storage error → propagate.
+/// - **Case 1** (`get` returns `None`): try `put_if_absent` with a fresh
+///   RVN. CCF → raced, return `NotAvailable`. Other storage error →
+///   propagate.
 /// - **Case 2** (`get` returns `Some` with `is_released=true`): try
 ///   `update_if` to take over with a fresh RVN. CCF → raced, return
 ///   `NotAvailable`. Other → propagate.
@@ -72,16 +74,17 @@ pub fn build_new(
 ///   held by someone else and not yet expired (stale detection lives in the
 ///   blocking variant). Return `NotAvailable`.
 ///
-/// # Caller obligation
+/// # Freshness (V2)
 ///
-/// `fresh_rvn` MUST be freshly generated (never used for any prior
-/// successful acquire/heartbeat). V2 freshness is currently the caller's
-/// responsibility; bridge-plan.md §12 B6 tracks integrating the
-/// ghost-Set freshness tracker into the function itself.
+/// The RVN baked into the returned `LockItem` comes from `gen.fresh()`,
+/// which Verus trusts as never-seen-before. So V2 ("every successful
+/// acquire returns a previously-unused RVN") is discharged inside this
+/// function rather than being assumed via the caller's contract — see
+/// bridge-plan.md §12 B6.
 pub fn acquire_nonblock<S: VerifiedLockStorage>(
     storage: &mut S,
+    gen: &mut RvnGen,
     owner: u64,
-    fresh_rvn: u64,
     now_ns: u64,
     opts: &AcquireOptions,
 ) -> (r: Result<LockItem, AcquireError>)
@@ -92,16 +95,22 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
             Ok(_) => true,
         },
         // V3: on success, the returned handle reflects post-storage and
-        // carries the requested owner + fresh RVN.
+        // carries the requested owner + a fresh RVN.
         match r {
             Ok(item) => storage.ghost_items().dom().contains(item.stored.key)
                      && storage.ghost_items()[item.stored.key] == item.stored
                      && item.stored.key == opts.key
                      && item.stored.owner == owner
-                     && item.stored.rvn == fresh_rvn
                      && item.stored.lease_ms == opts.lease_ms
                      && item.stored.is_released == false
                      && item.acquired_at == now_ns,
+            Err(_) => true,
+        },
+        // V2: on success, the returned RVN was never before produced by
+        // this generator AND is now recorded in the generator's history.
+        match r {
+            Ok(item) => !old(gen).used@.contains(item.stored.rvn)
+                     && gen.used@.contains(item.stored.rvn),
             Err(_) => true,
         },
 {
@@ -109,7 +118,8 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
         Err(e) => Err(AcquireError::Storage(e)),
 
         Ok(None) => {
-            // Case 1: slot empty, try install.
+            // Case 1: slot empty, try install with a fresh RVN.
+            let fresh_rvn = gen.fresh();
             let new_lock = build_new(opts.key, owner, fresh_rvn, opts);
             match storage.put_if_absent(new_lock) {
                 Ok(()) => Ok(LockItem {
@@ -124,7 +134,8 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
         }
 
         Ok(Some(existing)) if existing.is_released => {
-            // Case 2: soft-released, try takeover.
+            // Case 2: soft-released, try takeover with a fresh RVN.
+            let fresh_rvn = gen.fresh();
             let new_lock = build_new(opts.key, owner, fresh_rvn, opts);
             match storage.update_if(existing.rvn, existing.owner, new_lock) {
                 Ok(()) => Ok(LockItem {
