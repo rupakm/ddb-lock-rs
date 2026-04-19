@@ -10,8 +10,8 @@
 //!
 //! - `storage`  — shadow `VerifiedLockStorage` trait mirroring
 //!                `ddb_lock_core::LockStorage` with ghost-state spec fns.
-//! - (future)   — `protocol::acquire`, `protocol::heartbeat`, `protocol::release`
-//!                mirrors (see bridge-plan.md §12 Phases 1.5–1.7).
+//! - `protocol` — shadow of `ddb_lock_core::protocol` with verified bodies
+//!                for `acquire_nonblock`, `heartbeat`, and `release`.
 //!
 //! The pattern is borrowed from the standalone prototypes in
 //! `verus-prototype/`. See `bridge-plan.md` §12 Phase 1.8 for why this lives
@@ -22,3 +22,4 @@
 use vstd::prelude::*;
 
 pub mod storage;
+pub mod protocol;
