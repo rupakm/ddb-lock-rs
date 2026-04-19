@@ -567,6 +567,25 @@ Three variants were evaluated:
   * `RustStep` carries the contract body as a hypothesis (updated 2026-04-19). Construction-site consumers must supply the contract application; `acquire_contract`, `heartbeat_contract`, `release_contract` remain universally-true axioms so this is a free field.
   * All three per-call obligations use Option-2 cross-layer `hBridge` hypotheses (localized to each call; the top theorem's trace induction maintains them as per-step axiomatized refinement invariants, to be grounded in Phase 3).
 
+#### D3.1. Phase 3 pass: bridge-invariant grounding [2026-04-19 (same day, later session)]
+
+- **Scope landed**: tighten the two Phase 2 cross-layer bridge-invariant axioms (`acquire_bridge_inv`, `heartbeat_bridge_inv`). Primary deliverable: convert `acquire_bridge_inv` from axiom to a grounded theorem, and tighten `heartbeat_bridge_inv`'s signature.
+- **Files touched** (single commit `<added below>`):
+  * `lean-bridge/DdbLockBridge/Refinement.lean` — new axiom `rvn_fresh_matches_nextToken` (strictly smaller than Phase 2's `acquire_bridge_inv`); `acquire_bridge_inv` converted to a theorem derived from it plus the contract body's RVN-freshness conjunct; `heartbeat_bridge_inv` signature tightened (dropped redundant `hContract`, `rPost`, `now`, `optsNewData` parameters — none appeared in the conclusion).
+  * Block docstring in `Refinement.lean` expanded to document the grounding story (Phase 3 status section).
+  * `docs/axiom-inventory.md` — new file, categorizes every axiom in the top theorem's `#print axioms` output.
+  * `docs/findings-for-paper.md` — scope disclaimers section updated to reflect final axiom count.
+- **Axiom budget after Phase 3**:
+  * **Count unchanged at 26** (per `#print axioms ddb_lock_rs_writes_serialized`), but trust surface tighter:
+  * 3 standard Lean (`propext`, `Classical.choice`, `Quot.sound`).
+  * 2 bridge axioms: `rvn_fresh_matches_nextToken` (new, directly groundable in a concrete `RvnGen`) + `heartbeat_bridge_inv` (still a refinement fiction; explanation below).
+  * 0 `acquire_bridge_inv` — **now a theorem**.
+  * ~21 structural opaque-type / field-projection / conversion axioms (unchanged).
+  * 3 protocol-contract axioms in `VerusContracts.lean` (`acquire_contract`, `heartbeat_contract`, `release_contract`) — present but not transitively consumed by the top theorem (they are `hContract` hypotheses of `RustStep` constructors).
+- **Why `heartbeat_bridge_inv` remains axiomatized**: its conjunct (1) `rvnToNat postRvn = rvnToNat preRvn` is **inherently inconsistent with any monotonic-counter grounding** — Leslie's `processHeartbeat` doesn't bump `nextToken`, but the Rust side rotates to a fresh UUID. Under a grounding where `rvnToNat` equals "counter at issuance", postRvn's image must strictly exceed preRvn's. A more sophisticated grounding (stamp each RVN with an `acquired_at_token : Nat` set at acquire, preserved through heartbeat rotation) would discharge conjunct (1), but requires threading a new ghost field through `RustState`, all three contracts, and the three `*_refines` proof bodies — explicitly excluded by this session's non-goals and deferred to a follow-up.
+- **Phase 3 stretch goal 4 status** (replace structural axioms with concrete imports from `GeneratedStandalone.lean`): **not attempted**. The Verus-emitted types use `VerusTy "..."` opaque wrappers that would require non-trivial plumbing to integrate with the current refinement layer. Deferred.
+- **Phase 3 stretch goal 5 status** (axiom inventory document): **done**, at `docs/axiom-inventory.md`.
+
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 
 These are NOT gaps to close for the bridge proof per §1. Listed so nothing is forgotten:

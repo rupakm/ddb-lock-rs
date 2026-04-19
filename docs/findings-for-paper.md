@@ -139,10 +139,19 @@ proof obligation made the gap visible.
 - **No liveness gaps** — `acquire_blocking` uses a bounded iteration counter;
   termination is guaranteed but stale-detection observation is not. Full B1
   remains open.
-- **2 refinement invariants** (`acquire_bridge_inv`, `heartbeat_bridge_inv`)
-  are Lean-layer axioms. They encode "`rvnToNat` forms a monotonic bijection
-  with Leslie's token counter." Grounded in Phase 3 but currently a
-  proof-technique concession, not a bug. See `lean-bridge/DdbLockBridge/Refinement.lean`.
+- **1 refinement invariant** (`heartbeat_bridge_inv`) remains a Lean-layer
+  axiom after Phase 3 (2026-04-19). Its conjunct (1) `rvnToNat postRvn =
+  rvnToNat preRvn` is inherently inconsistent with any monotonic-counter
+  grounding: Leslie's `processHeartbeat` doesn't bump `nextToken`, but the
+  Rust side rotates to a fresh UUID. Grounding it requires an
+  `acquired_at_token` stamp-based `rvnToNat` (new ghost field through all
+  three contracts + proof bodies) — deferred to a follow-up session. See
+  `lean-bridge/DdbLockBridge/Refinement.lean` block starting "Cross-layer
+  refinement invariants".
+- **`acquire_bridge_inv` is now a grounded THEOREM** (not a bug, Phase 3
+  delivery). Derived from a strictly-smaller new axiom
+  `rvn_fresh_matches_nextToken`, which is in turn justified by the
+  concrete `RvnGen` sketch in `docs/bridge-plan.md` §12 D3.
 
 ## Honest scope disclaimers for the paper
 
@@ -154,9 +163,20 @@ proof obligation made the gap visible.
 - **Client layer above the cut**. `msg_writes_serialized` transfers to the
   protocol layer, not the threaded `LockClient`. The client is a scheduler of
   protocol calls; per-call correctness is what the refinement establishes.
-- **2 bridge-invariant axioms** at the Lean layer. Phase 3 grounds them.
-- **~30 structural opaque-type axioms** at the Lean layer. Phase 3 may
-  replace them with concrete imports from `lean-bridge/generated/`.
+- **2 bridge-level refinement axioms** at the Lean layer after Phase 3:
+  `rvn_fresh_matches_nextToken` (cross-layer fact about fresh RVNs — admits a
+  direct concrete-RvnGen grounding) and `heartbeat_bridge_inv` (inherently
+  refinement-layer; requires the `acquired_at_token` stamp approach to
+  ground). Phase 3 transformed `acquire_bridge_inv` from an axiom into a
+  theorem derived from the first.
+- **~20 structural opaque-type axioms** at the Lean layer (down from ~30 in
+  the Phase 2 accounting after cleaner counting). Phase 3+ may replace them
+  with concrete imports from `lean-bridge/generated/`. See
+  `docs/axiom-inventory.md` for a categorized breakdown.
+- **Total axiom count** at the top theorem (`#print axioms
+  ddb_lock_rs_writes_serialized`): **26**. Unchanged from Phase 2, but one
+  axiom (`acquire_bridge_inv`) has been demoted to a theorem; its former role
+  is taken by the smaller `rvn_fresh_matches_nextToken`.
 
 ## Session commit arc (for the methodology section)
 
