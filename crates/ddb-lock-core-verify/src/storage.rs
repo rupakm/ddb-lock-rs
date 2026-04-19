@@ -10,12 +10,16 @@
 //!
 //! # Type fidelity
 //!
-//! Types here use `u64` stand-ins for `Uuid`/`String`/`Instant`. Phase 1.5
-//! (bridge-plan.md §12 A) replaces them with real types from
-//! `ddb-lock-core::types`. Protocol bodies below parameterize over these
-//! ghost types, so the migration is additive — not a rewrite.
+//! Phase 1.5a migration — `rvn` now uses real `uuid::Uuid`. Other fields
+//! remain `u64` stand-ins pending Phase 1.5b (String/Vec<u8>/Instant/
+//! Duration). See bridge-plan.md §12 Phase 1.5.
 
 use vstd::prelude::*;
+
+#[allow(unused_imports)]
+use crate::real_types::*;
+
+use uuid::Uuid;
 
 verus! {
 
@@ -37,14 +41,18 @@ pub struct LockKey {
     pub sort: Option<u64>,
 }
 
-/// Persisted lock record. Mirrors `ddb_lock_core::types::StoredLock`. Field
-/// `data: Option<u64>` stands in for real `Option<Vec<u8>>` (Phase 1.5),
-/// `lease_ms: u64` stands in for `Duration` (Phase 1.5).
+/// Persisted lock record. Mirrors `ddb_lock_core::types::StoredLock`.
+///
+/// Type fidelity status (bridge-plan.md §12 Phase 1.5):
+/// - `rvn: Uuid` — real type (1.5a ✓).
+/// - `owner: u64` — stand-in for real `OwnerName(String)` (1.5b).
+/// - `data: Option<u64>` — stand-in for real `Option<Vec<u8>>` (1.5b).
+/// - `lease_ms: u64` — stand-in for real `Duration` (1.5b).
 #[derive(Copy, Clone)]
 pub struct StoredLock {
     pub key: LockKey,
     pub owner: u64,
-    pub rvn: u64,
+    pub rvn: Uuid,
     pub lease_ms: u64,
     pub data: Option<u64>,
     pub is_released: bool,
@@ -120,7 +128,7 @@ pub trait VerifiedLockStorage {
     /// is_released through it, acquire's Case-2 takeover uses it.
     fn update_if(
         &mut self,
-        expect_rvn: u64,
+        expect_rvn: Uuid,
         expect_owner: u64,
         new: StoredLock,
     ) -> (r: Result<(), StorageError>)
@@ -139,7 +147,7 @@ pub trait VerifiedLockStorage {
     fn delete_if(
         &mut self,
         key: LockKey,
-        expect_rvn: u64,
+        expect_rvn: Uuid,
         expect_owner: u64,
     ) -> (r: Result<(), StorageError>)
         ensures match r {

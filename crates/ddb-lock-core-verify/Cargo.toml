@@ -24,6 +24,7 @@ license.workspace = true
 
 [dependencies]
 ddb-lock-core = { path = "../ddb-lock-core" }
+uuid.workspace = true
 # Direct path deps (not workspace-inherited). Workspace inheritance of
 # `vstd`/`verus_builtin_macros` triggers a build error in the verus driver;
 # see bridge-plan.md §12 Phase 1.8.

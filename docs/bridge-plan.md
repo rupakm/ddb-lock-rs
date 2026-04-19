@@ -395,18 +395,32 @@ The prototypes in `verus-prototype/` use simplified types (`u64` stand-ins for `
 
 ### A. Type fidelity
 
-All of these are structural migrations from prototype stand-ins to real `ddb-lock-core/src/types.rs` types. Each ensures clause keeps the same shape; we just swap `u64` for the real type. These will be done in **Phase 1.5 (new)**: real-type migration, done AFTER the tooling integration below. Estimated: 1 week.
+Migration status (this table = single source of truth):
 
-| Real type | Prototype stand-in | File where real type is defined |
+| Real type | Verify-crate type (current) | Status |
 |---|---|---|
-| `LockKey { partition: String, sort: Option<String> }` | `LockKey { partition: u64, sort: Option<u64> }` | `crates/ddb-lock-core/src/types.rs:4` |
-| `OwnerName(String)` | `u64` | `crates/ddb-lock-core/src/types.rs:27` |
-| `Rvn(Uuid)` | `u64` (with a ghost Set<u64> in prototype 07 for freshness) | `crates/ddb-lock-core/src/types.rs:39` |
-| `StoredLock { …, lease_duration: Duration, data: Option<Vec<u8>>, … }` | `{ …, lease_ms: u64, is_released: bool }` (no `data`) | `crates/ddb-lock-core/src/types.rs:54` |
-| `LockItem { stored, acquired_at: Instant }` | `acquired_at: u64` | `crates/ddb-lock-core/src/types.rs:64` |
-| `StorageError::Unavailable(String)` | unit variant | `crates/ddb-lock-core/src/storage.rs` |
+| `Rvn(Uuid)` | `uuid::Uuid` | **1.5a CLOSED** — `external_type_specification` + `assume_specification` for `PartialEq::eq` in `real_types.rs`; `RvnGen::fresh()` returns `Uuid` |
+| `LockKey { partition: String, sort: Option<String> }` | `{ partition: u64, sort: Option<u64> }` | 1.5b pending |
+| `OwnerName(String)` | `u64` | 1.5b pending (real type uses tuple struct `OwnerName(pub String)` — can be mapped to `String` directly in verify crate) |
+| `StoredLock.lease_duration: Duration` | `lease_ms: u64` | 1.5b pending (vstd has `ExDuration`) |
+| `StoredLock.data: Option<Vec<u8>>` | `Option<u64>` | 1.5b pending (vstd has `std_specs::vec`) |
+| `LockItem.acquired_at: Instant` | `acquired_at: u64` | 1.5b pending |
+| `StorageError::Unavailable(String)` | unit variant | 1.5b pending (minor) |
 
-**Known friction for Phase 1.5**: `Vec<u8>` and `Instant` require `vstd::vec` / `vstd::time` treatment. `Uuid` is an external opaque type — must be wrapped with `#[verifier::external_body]`. `String` via `vstd::string::String`.
+**Phase 1.5b friction — real blockers, not hand-waving:**
+
+1. **`#[derive(Clone)]` vs `assume_specification` conflict.** Verus crashes (`vir/src/traits.rs:501` assertion fail: `!method_impls.contains(&p)`) when both are present for the same type. Workarounds:
+   - Remove the derive, hand-write `impl Clone` with explicit `ensures`. Works but tedious.
+   - Use `#[verifier::external_type_specification]` on user structs. Unclear if supported.
+   - Introduce thin wrapper exec fns (`clone_stored: &StoredLock -> StoredLock` with ensures) and call those instead of `.clone()` in protocol bodies.
+
+2. **Deep-view vs structural equality.** vstd's `Vec::clone` spec ensures `res.len() == vec.len()` + per-element cloning via `DeepView`, not `res == *vec` directly. Ensures like `storage.ghost_items()[key] == item.stored` need rethinking if `StoredLock.data` holds a `Vec<u8>` — structural equality on `Vec` requires broadcasting `vec_clone_deep_view_proof` or switching ensures to use `@` views.
+
+3. **Trait signature churn.** Real `LockStorage::put_if_absent` takes `&StoredLock` (Rust convention — non-Copy types). Verify crate currently takes `StoredLock` by value. Migration to `&StoredLock` means rewriting every ensures clause that says `old(self).ghost_items()[item.key]` — `item` is now a reference, verus handles deref-captures in `old` differently than by-value.
+
+4. **`allocator_api` unstable feature.** Spec'ing `Vec<T, A> as Clone` generically requires `#![feature(allocator_api)]` on the verify crate. Monomorphized specs for `Vec<u8>` specifically aren't accepted by `assume_specification` (the signature must match the generic impl verbatim).
+
+**Estimate for 1.5b**: ~1 day of Verus-idiom research plus ~1 day of refactor. The ensures-shape changes alone probably require touching every file in `protocol/`.
 
 ### B. Function-level features deferred from prototypes
 

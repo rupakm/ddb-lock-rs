@@ -14,6 +14,11 @@
 
 use vstd::prelude::*;
 
+#[allow(unused_imports)]
+use crate::real_types::*;
+
+use uuid::Uuid;
+
 use crate::clock::VerifiedClock;
 use crate::rvn::RvnGen;
 use crate::storage::{LockKey, LockItem, StoredLock, StorageError, VerifiedLockStorage};
@@ -47,7 +52,7 @@ pub struct AcquireOptions {
 pub fn build_new(
     key: LockKey,
     owner: u64,
-    fresh_rvn: u64,
+    fresh_rvn: Uuid,
     opts: &AcquireOptions,
 ) -> (r: StoredLock)
     ensures
@@ -73,7 +78,7 @@ pub fn build_new(
 /// `existing.data` (preserved). Mirrors the real `acquire.rs:113-134`.
 pub fn build_takeover(
     owner: u64,
-    fresh_rvn: u64,
+    fresh_rvn: Uuid,
     existing: StoredLock,
     opts: &AcquireOptions,
 ) -> (r: StoredLock)

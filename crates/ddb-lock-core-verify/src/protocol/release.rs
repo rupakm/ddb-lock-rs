@@ -16,6 +16,9 @@
 
 use vstd::prelude::*;
 
+#[allow(unused_imports)]
+use crate::real_types::*;
+
 use crate::storage::{LockItem, StoredLock, StorageError, VerifiedLockStorage};
 
 verus! {
