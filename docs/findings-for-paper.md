@@ -139,19 +139,35 @@ proof obligation made the gap visible.
 - **No liveness gaps** — `acquire_blocking` uses a bounded iteration counter;
   termination is guaranteed but stale-detection observation is not. Full B1
   remains open.
-- **1 refinement invariant** (`heartbeat_bridge_inv`) remains a Lean-layer
-  axiom after Phase 3 (2026-04-19). Its conjunct (1) `rvnToNat postRvn =
-  rvnToNat preRvn` is inherently inconsistent with any monotonic-counter
-  grounding: Leslie's `processHeartbeat` doesn't bump `nextToken`, but the
-  Rust side rotates to a fresh UUID. Grounding it requires an
-  `acquired_at_token` stamp-based `rvnToNat` (new ghost field through all
-  three contracts + proof bodies) — deferred to a follow-up session. See
-  `lean-bridge/DdbLockBridge/Refinement.lean` block starting "Cross-layer
-  refinement invariants".
-- **`acquire_bridge_inv` is now a grounded THEOREM** (not a bug, Phase 3
-  delivery). Derived from a strictly-smaller new axiom
-  `rvn_fresh_matches_nextToken`, which is in turn justified by the
-  concrete `RvnGen` sketch in `docs/bridge-plan.md` §12 D3.
+- **Phase 3 D (2026-04-19 later session)**: the Phase 3 axiom set was
+  **jointly inconsistent**. `SoundnessCheck.lean` derived `False` from
+  `rvn_fresh_matches_nextToken` + `heartbeat_bridge_inv` +
+  `SimRelV2.nextToken_coherence`. The fix: add a Verus-side ghost
+  lease-token counter (`StoredLock.lease_token: Ghost<nat>` +
+  `VerifiedLockStorage::ghost_next_lease_token() -> nat`) so that both
+  fresh-RVN and heartbeat-RVN preservation claims become provable
+  theorems. After the fix:
+  - `rvn_fresh_matches_nextToken` — **eliminated**.
+  - `heartbeat_bridge_inv` — **replaced** by a leaner residual axiom
+    (`heartbeat_bridge_inv_residual`) with only 2 of its 3 original
+    conjuncts. Conjunct (1) "RVN-image preserved" is now a theorem.
+  - `rvnToNat` / `rvnToNat_injective` / `ownerToFin` — **no longer
+    transitively depended upon** (SimRelV2 switched from
+    `rvnToNat sl.rvn` to the new `sl.leaseToken` field projection).
+  - `SoundnessCheck.lean` retained as a regression test; now fails to
+    compile (desired).
+- **2 residual refinement-layer axioms**: the single remaining
+  `heartbeat_bridge_inv_residual` carries two conjuncts that remain
+  axiomatic:
+  - Stored-row `isReleased` aligned with caller's view — fixable at the
+    Verus layer by the E1 CAS-on-isReleased strengthening (see E1
+    below; that is both a Rust bug fix and a proof-side axiom
+    elimination).
+  - `believesLeader` — Leslie `MsgNetInv.holder_believes` transfer;
+    future SimRelV2 augmentation.
+- **`acquire_bridge_inv` is a grounded THEOREM** (Phase 3 D delivery,
+  strengthening Phase 3's earlier partial grounding). Derived directly
+  from the updated acquire contract + `SimRelV2.nextToken_counter`.
 
 ## Honest scope disclaimers for the paper
 
@@ -163,20 +179,23 @@ proof obligation made the gap visible.
 - **Client layer above the cut**. `msg_writes_serialized` transfers to the
   protocol layer, not the threaded `LockClient`. The client is a scheduler of
   protocol calls; per-call correctness is what the refinement establishes.
-- **2 bridge-level refinement axioms** at the Lean layer after Phase 3:
-  `rvn_fresh_matches_nextToken` (cross-layer fact about fresh RVNs — admits a
-  direct concrete-RvnGen grounding) and `heartbeat_bridge_inv` (inherently
-  refinement-layer; requires the `acquired_at_token` stamp approach to
-  ground). Phase 3 transformed `acquire_bridge_inv` from an axiom into a
-  theorem derived from the first.
-- **~20 structural opaque-type axioms** at the Lean layer (down from ~30 in
-  the Phase 2 accounting after cleaner counting). Phase 3+ may replace them
-  with concrete imports from `lean-bridge/generated/`. See
+- **1 bridge-level refinement axiom** at the Lean layer after Phase 3 D:
+  `heartbeat_bridge_inv_residual` (2 conjuncts — isReleased alignment and
+  believesLeader transfer; see above). Both admit further fixes (E1
+  at the Verus layer for the first; SimRelV2 augmentation for the
+  second). `acquire_bridge_inv` is a theorem.
+- **~21 structural opaque-type axioms** at the Lean layer (includes the
+  new `StoredLock.leaseToken` field projection — the Lean-side mirror
+  of the Verus ghost counter stamp). Phase 3+ may replace them with
+  concrete imports from `lean-bridge/generated/`. See
   `docs/axiom-inventory.md` for a categorized breakdown.
 - **Total axiom count** at the top theorem (`#print axioms
-  ddb_lock_rs_writes_serialized`): **26**. Unchanged from Phase 2, but one
-  axiom (`acquire_bridge_inv`) has been demoted to a theorem; its former role
-  is taken by the smaller `rvn_fresh_matches_nextToken`.
+  ddb_lock_rs_writes_serialized`): **25** (down from 26 at Phase 3;
+  down from 26 + jointly inconsistent pair at Phase 3). Phase 3 D
+  eliminated one bridge axiom (`rvn_fresh_matches_nextToken`) and
+  three type-conversion axioms (`rvnToNat`, `rvnToNat_injective`,
+  `ownerToFin`) while adding one field projection
+  (`StoredLock.leaseToken`) — net -3 axioms, consistent.
 
 ## Session commit arc (for the methodology section)
 

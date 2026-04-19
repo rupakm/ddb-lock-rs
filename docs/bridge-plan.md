@@ -586,6 +586,40 @@ Three variants were evaluated:
 - **Phase 3 stretch goal 4 status** (replace structural axioms with concrete imports from `GeneratedStandalone.lean`): **not attempted**. The Verus-emitted types use `VerusTy "..."` opaque wrappers that would require non-trivial plumbing to integrate with the current refinement layer. Deferred.
 - **Phase 3 stretch goal 5 status** (axiom inventory document): **done**, at `docs/axiom-inventory.md`.
 
+#### D3.2. Phase 3 D — soundness fix via ghost lease-token counter [2026-04-19 later]
+
+- **Motivation**: `SoundnessCheck.lean` (committed just before this pass) demonstrated that the two Phase 3 bridge axioms (`rvn_fresh_matches_nextToken` + `heartbeat_bridge_inv`) together with `SimRelV2.nextToken_coherence` proved `False`. The heartbeat post-state RVN is fresh (per contract); axiom 1 pins its image to `m.nextToken`; axiom 2 says it equals the pre-state RVN's image, which via `nextToken_coherence` equals `m.nextToken - 1`. Contradiction.
+- **Scope landed** (two commits): Verus-side ghost lease-token counter (commit `66bf4ab`) and Lean-side axiom elimination (commit `558dc72`).
+- **Verus-side changes** (`66bf4ab`):
+  * Add `StoredLock.lease_token: Ghost<nat>` field.
+  * Add `VerifiedLockStorage::ghost_next_lease_token(&self) -> nat` spec fn.
+  * `put_if_absent` requires `item.lease_token@ == old(self).ghost_next_lease_token()` and ensures the counter bumps by 1.
+  * `update_if` grows a `takeover: Ghost<bool>` parameter. `takeover=true` (acquire takeover path) mirrors `put_if_absent`'s counter behavior; `takeover=false` (heartbeat / soft-release path) requires `new.lease_token == old(self).ghost_items()[new.key].lease_token` (when the CAS would succeed) and preserves the counter.
+  * `delete_if` / `get`: counter unchanged.
+  * Protocol-layer preconditions on `heartbeat` and `release`: when the storage row at the lock's key has matching rvn+owner, the stored row's `lease_token` equals the incoming lock's stamp. Encodes the ambient client-layer invariant that any `LockItem` returned by a successful `acquire_nonblock` / `heartbeat` carries a matching stamp by construction.
+  * `VerifiedMemStorage` carries a `next_lease_token: Ghost<nat>` field; trait impl bumps it under `proof { }` on the appropriate code paths. `VerifiedDynamoDbStorage` grows an `uninterp` `ghost_next_lease_token` (still external_body).
+  * `cargo verus verify`: 18 verified, 0 errors (unchanged).
+- **Lean-side changes** (`558dc72`):
+  * Add `StoredLock.leaseToken : StoredLock → Nat` field projection axiom.
+  * Add `RustState.nextLeaseToken : Nat` field mirroring the Verus counter.
+  * Rewire `SimRelV2.token_eq` and `nextToken_coherence` from `rvnToNat sl.rvn` to `sl.leaseToken`. Add sixth field `nextToken_counter : r.nextLeaseToken = m.nextToken`.
+  * Strengthen all three contract ensures (`acquire_contract`, `heartbeat_contract`, `release_contract`) with the new lease-token conjuncts.
+  * **DELETE `rvn_fresh_matches_nextToken` axiom** — `acquire_bridge_inv` now provable from `hStamp` + `hSim.nextToken_counter`.
+  * **REPLACE `heartbeat_bridge_inv`** (3 conjuncts) with `heartbeat_bridge_inv_residual` (2 conjuncts). Conjunct (1) "RVN-image preserved across rotation" is now a provable theorem from the new contract. Conjuncts (2) (`isReleased` alignment) and (3) (`believesLeader`) remain refinement-layer axioms.
+  * Primary-key scoping: `RustStep.acquire/.heartbeat/.release` constructors carry `hKeyPrim : k = primaryKey`. Makes the single-key refinement syntactic (was implicit in `SimRel.primaryKey`); simplifies the proofs by eliminating the non-primary-key sub-case handling.
+  * `SoundnessCheck.lean` no longer compiles — the axioms it used are gone. File kept as a regression test with updated module docstring explaining expected-to-fail behavior.
+- **Axiom budget after Phase 3 D**:
+  * **26 → 25 axioms** at `#print axioms ddb_lock_rs_writes_serialized` (or actually 25 counting by the raw list; `rvnToNat`, `rvnToNat_injective`, `ownerToFin` are no longer transitively depended upon):
+  * 3 standard Lean (`propext`, `Classical.choice`, `Quot.sound`).
+  * 1 bridge axiom: `heartbeat_bridge_inv_residual` (2 conjuncts — down from 3 + a second whole axiom).
+  * 0 `acquire_bridge_inv` — theorem.
+  * 0 `rvn_fresh_matches_nextToken` — eliminated.
+  * ~21 structural opaque-type / field-projection / conversion axioms (+ new `StoredLock.leaseToken`, -2 rvnToNat-ish axioms that are no longer transitively depended upon).
+  * 3 protocol-contract axioms in `VerusContracts.lean` — still present but not transitively consumed by the top theorem.
+- **What remains axiomatic in the bridge layer**:
+  * `heartbeat_bridge_inv_residual` conjunct (2) — "stored-row `isReleased` matches caller's view." Fixable at Verus layer by strengthening `update_if` CAS to include `isReleased=false` (the E1 fix documented in `findings-for-paper.md`). Deferred — this is both a soundness fix (to eliminate the axiom) and a real Rust bug fix.
+  * `heartbeat_bridge_inv_residual` conjunct (3) — "principal believes itself leader." Corollary of Leslie's `MsgNetInv.holder_believes` transferred into `SimRelV2`. Future-work design choice: add `believesLeader` coherence as a 7th `SimRelV2` field and prove it by induction.
+
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 
 These are NOT gaps to close for the bridge proof per §1. Listed so nothing is forgotten:

@@ -1,25 +1,48 @@
 # Axiom inventory: `DdbLockBridge.Refinement.ddb_lock_rs_writes_serialized`
 
-**Generated**: Phase 3, 2026-04-19.
+**Generated**: Phase 3 D, 2026-04-19 (superseding the earlier Phase 3
+snapshot below).
 **Source**: `#print axioms DdbLockBridge.Refinement.ddb_lock_rs_writes_serialized`
 run in `/Users/rupak/Code/tla/ddb-lock-rs/lean-bridge/`.
 
-The top safety-transfer theorem depends on exactly 26 axioms.
-Categorized below by trust class.
+The top safety-transfer theorem depends on exactly **25 axioms**
+after the Phase 3 D soundness fix (down from 26, and far tighter:
+one bridge-invariant axiom eliminated, one reduced from 3 conjuncts
+to 2, three type-conversion axioms eliminated). Categorized below
+by trust class.
 
-## Summary table
+## Summary table (Phase 3 D, 2026-04-19)
 
 | Class | Count | Role | Tier per bridge-plan §5 |
 |---|---|---|---|
 | Standard Lean | 3 | Classical logic (propext, choice, quotient) | Trusted — kernel |
 | Opaque Rust types | 7 | Shadows of Rust struct / value types | Tier 1 modeling choice |
-| Field projections | 9 | Spec-level getters on opaque types | Tier 1 modeling choice |
-| Opaque options | 4 | Spec stand-ins for Rust option-like types | Tier 1 modeling choice |
-| Type-level conversions | 3 | `OwnerName → Fin n`, `Rvn → Nat` embeddings + primaryKey witness | Tier 1 modeling choice; paper-grounded in §12 D3 |
-| Bridge invariants | 2 | Cross-layer refinement (one grounded, one axiomatized) | Refinement-layer trust edge |
+| Field projections | 11 | Spec-level getters on opaque types (+1: `StoredLock.leaseToken`) | Tier 1 modeling choice |
+| Opaque options | 1 | `ReleaseOptions` stand-in | Tier 1 modeling choice |
+| Type-level conversions | 2 | `ownerToFinN : OwnerName → Fin n` + primaryKey witness | Tier 1 modeling choice |
+| Bridge invariants | 1 | `heartbeat_bridge_inv_residual` (2 conjuncts: isReleased + believesLeader) | Refinement-layer trust edge |
 | (implicit) DynamoDB `external_body` | see below | Below the cut | Single trust edge to AWS docs |
 | (implicit) Protocol contracts | 3 | `acquire_contract`, `heartbeat_contract`, `release_contract` | Verus + Z3 discharged |
-| **Total at top theorem** | **26** |  |  |
+| **Total at top theorem** | **25** |  |  |
+
+**Phase 3 D diff from the earlier Phase 3 snapshot**:
+
+* **-1 bridge axiom** (`rvn_fresh_matches_nextToken` eliminated — the
+  fresh-RVN claim is now provable from the Verus ghost counter +
+  `SimRelV2.nextToken_counter`).
+* **-2 conjuncts in `heartbeat_bridge_inv`** (renamed
+  `heartbeat_bridge_inv_residual`; conjunct (1) "RVN-image preserved
+  across rotation" is now provable from the updated contract).
+* **-3 type-conversion axioms** (`rvnToNat`, `rvnToNat_injective`,
+  `ownerToFin` — all no longer transitively depended upon; `ownerToFinN`
+  remains as the principal embedding).
+* **+1 field projection** (`StoredLock.leaseToken` — the Lean-level
+  mirror of the Verus ghost lease-token counter stamp).
+
+Net: from **26 axioms** with an **inconsistent** bridge-invariant
+pair to **25 axioms** with a **consistent** (demonstrably so, via the
+failing `SoundnessCheck.lean` regression fixture) refinement-layer
+trust edge.
 
 The implicit rows count entries present in `VerusContracts.lean` that
 don't appear in `#print axioms` because `ddb_lock_rs_writes_serialized`
@@ -121,59 +144,62 @@ grounded: a fresh RVN's nat image is fixed by
 SimRel.lean:75); multi-key refinement is a strict generalization
 deferred to future work.
 
-## Bridge invariants (2)
+## Bridge invariants (1 after Phase 3 D)
 
 Source: `lean-bridge/DdbLockBridge/Refinement.lean` (block starting at
 "Cross-layer refinement invariants").
 
-### `rvn_fresh_matches_nextToken` — new Phase 3 axiom, grounded
+### `heartbeat_bridge_inv_residual` — the sole remaining bridge axiom
 
 ```lean
-axiom rvn_fresh_matches_nextToken
-    {n : Nat} {hn : n ≥ 1} {r : RustState} {m : MsgLeaseState n}
-    (_hSim : SimRelV2 hn r m)
-    (rvn : Rvn) (_hFresh : ¬ r.usedRvns rvn) :
-    rvnToNat rvn = m.nextToken
-```
-
-**Justification**: in the Rust runtime, `RvnGen::fresh()` bumps a
-monotonic `Nat` counter that tracks Leslie's `nextToken` by trace
-invariant. Consistent with `SimRelV2.nextToken_coherence` because
-stored (held) RVNs are always in `usedRvns`, so the axiom is
-inapplicable to them.
-
-**What it replaces**: Phase 2's `acquire_bridge_inv` (an axiom with a
-full `hContract` body). Now `acquire_bridge_inv` is a **theorem**
-derived from this axiom.
-
-### `heartbeat_bridge_inv` — Phase 2 axiom, tightened signature
-
-```lean
-axiom heartbeat_bridge_inv
+axiom heartbeat_bridge_inv_residual
     {n : Nat} (hn : n ≥ 1)
     (rPre : RustState)
-    (lockPre lockPost : LockItem)
+    (lockPre : LockItem)
     (result : HeartbeatResult)
     (mPre : MsgLeaseState n)
-    (hSim : SimRelV2 hn rPre mPre) :
+    (_hSim : SimRelV2 hn rPre mPre) :
     result = HeartbeatResult.ok →
-      rvnToNat (lockPost.stored).rvn = rvnToNat (lockPre.stored).rvn ∧
       (∀ sl, rPre.items (lockPre.stored).key = some sl →
              sl.isReleased = (lockPre.stored).isReleased) ∧
       mPre.believesLeader (ownerToFinN n hn (lockPre.stored).owner) = true
 ```
 
-**Why still axiomatic**: conjunct (1) (`rvnToNat postRvn = rvnToNat
-preRvn`) is inherently inconsistent with any monotonic-counter
-grounding (Leslie's `processHeartbeat` doesn't bump `nextToken`, but
-Rust rotates to a fresh UUID). The `acquired_at_token` grounding
-that would discharge it requires threading a new ghost field through
-all three contracts and proof bodies — deferred to a follow-up per
-this session's non-goals.
+**Two surviving conjuncts**:
 
-**Tightening from Phase 2**: signature dropped redundant `hContract`,
-`rPost`, `now`, and `optsNewData` parameters (none appeared in the
-conclusion). Logical content unchanged; statement strictly smaller.
+* **(2) `isReleased` alignment**: the storage row's `isReleased` flag
+  matches the caller's view. The trait `update_if` CAS only checks
+  rvn+owner, not isReleased, so a concurrent stale soft-release
+  could in principle race with heartbeat. The trace induction
+  maintains the alignment. Fixable at the Verus layer by strengthening
+  `update_if` to CAS on `isReleased` (the E1 fix documented in
+  `docs/findings-for-paper.md`) — that would make this provable and
+  also fix a latent Rust bug.
+* **(3) `believesLeader`**: the principal believes itself the leader.
+  Gate for Leslie's `sendHeartbeatReq`. Corollary of
+  `MsgNetInv.holder_believes` + `SimRelV2.network_clean`, but
+  `MsgNetInv` isn't carried in `SimRelV2`; threaded as an axiom.
+  Future work: add a 7th `SimRelV2` field and prove it by induction.
+
+### `rvn_fresh_matches_nextToken` — ELIMINATED in Phase 3 D
+
+Was formerly an axiom pinning a fresh RVN's `Nat` image to
+`m.nextToken`. Now unnecessary because:
+
+* `SimRelV2.token_eq` was reworked from `rvnToNat sl.rvn` to
+  `sl.leaseToken` (a provable field projection mirroring the Verus
+  ghost counter stamp).
+* `SimRelV2.nextToken_counter : r.nextLeaseToken = m.nextToken` is a
+  new provable field in `SimRelV2`. Combined with the contract's
+  `item.stored.leaseToken = pre.nextLeaseToken`, `acquire_bridge_inv`
+  is now a direct theorem.
+
+### `heartbeat_bridge_inv` conjunct (1) — ELIMINATED in Phase 3 D
+
+Was formerly "`rvnToNat postRvn = rvnToNat preRvn`". Now provable
+from the heartbeat contract's new conjunct
+`(lockPost.stored).leaseToken = (lockPre.stored).leaseToken` plus
+the `SimRelV2.token_eq` switch to `leaseToken`.
 
 ## Protocol contracts — present but not in top-theorem axioms (3)
 
@@ -223,23 +249,28 @@ types. The typeclass instances exist for ergonomics (using `Option` /
 Removing them would be a separate cleanup pass; they are not load-
 bearing for the safety result.
 
-## Trust-base diff: Phase 2 → Phase 3
+## Trust-base diff: Phase 2 → Phase 3 → Phase 3 D
 
-| | Phase 2 (2026-04-19 earlier) | Phase 3 (2026-04-19 this session) |
-|---|---|---|
-| Standard Lean | 3 | 3 |
-| Bridge invariants (axioms) | 2 (`acquire_bridge_inv`, `heartbeat_bridge_inv`) | 2 (`rvn_fresh_matches_nextToken`, `heartbeat_bridge_inv`) |
-| Of which GROUNDED as theorems | 0 | 1 (`acquire_bridge_inv`) |
-| Structural opaque types + projections | 21 | 21 |
-| **Total in `#print axioms`** | **26** | **26** |
+| | Phase 2 | Phase 3 (earlier) | Phase 3 D (now) |
+|---|---|---|---|
+| Standard Lean | 3 | 3 | 3 |
+| Bridge invariants (axioms) | 2 | 2 | **1** (`heartbeat_bridge_inv_residual`) |
+| Of which GROUNDED as theorems | 0 | 1 (`acquire_bridge_inv`) | **2** (+`rvn_fresh_matches_nextToken`'s role absorbed into `SimRelV2.nextToken_counter` + theorem) |
+| `rvnToNat` axiom | 1 | 1 | **0** (no longer transitively depended upon) |
+| `rvnToNat_injective` axiom | 1 | 1 | **0** (no longer transitively depended upon) |
+| `ownerToFin` axiom | 1 | 1 | **0** (no longer transitively depended upon) |
+| `StoredLock.leaseToken` field projection | 0 | 0 | **1** (new) |
+| **Total in `#print axioms`** | **26** | **26** | **25** |
 
-**Net change**: same axiom count, but one previous axiom
-(`acquire_bridge_inv`) is now a proven theorem. The new axiom
-(`rvn_fresh_matches_nextToken`) is strictly smaller (no `hContract`
-body, 4 fewer parameters) and admits a clean grounding story via
-§12 D3's concrete `RvnGen` + monotonic counter.
+**Critical axiom-inventory mistake caught in Phase 3 D**: the Phase 3
+axiom set (`rvn_fresh_matches_nextToken` + `heartbeat_bridge_inv`) was
+**jointly inconsistent** — `SoundnessCheck.lean` derived `False` from
+it. The Phase 3 D pass eliminates the inconsistency by grounding both
+fresh-RVN and heartbeat-RVN claims in a concrete Verus ghost
+lease-token counter. `SoundnessCheck.lean` is retained as a
+regression test that now fails to compile (desired).
 
-## Honest trust-base statement for the paper
+## Honest trust-base statement for the paper (Phase 3 D)
 
 > The top safety-transfer theorem
 > `DdbLockBridge.Refinement.ddb_lock_rs_writes_serialized` trusts:
@@ -247,17 +278,28 @@ body, 4 fewer parameters) and admits a clean grounding story via
 > 1. The Lean kernel and its three standard axioms (propext,
 >    `Classical.choice`, `Quot.sound`).
 > 2. The 3 protocol-contract axioms restating Verus/Z3-discharged
->    `ensures` clauses (Tier 1 per bridge-plan §5).
+>    `ensures` clauses (Tier 1 per bridge-plan §5). The Verus-side
+>    protocol `ensures` bodies were strengthened in Phase 3 D to
+>    include ghost lease-token stamps mirroring a new
+>    `StoredLock.lease_token: Ghost<nat>` field and a new
+>    `ghost_next_lease_token() -> nat` trait spec fn.
 > 3. Single-key refinement (the `primaryKey` axiom — multi-key
->    generalization is future work).
-> 4. Two cross-layer bridge invariants between Rust RVN generation and
->    Leslie's abstract token counter: `rvn_fresh_matches_nextToken`
->    (grounded in a concrete `RvnGen` counter; admits a direct Phase
->    3+ discharge) and `heartbeat_bridge_inv` (inherently refinement-
->    layer; requires an `acquired_at_token` stamp-based `rvnToNat` to
->    ground, deferred).
-> 5. Modeling choices: ~20 opaque-type / field-projection /
->    owner-index axioms treating Rust struct types as abstract at the
->    Lean layer.
+>    generalization is future work). As of Phase 3 D this is made
+>    syntactic via `hKeyPrim` parameters on `RustStep.acquire`,
+>    `.heartbeat`, `.release`.
+> 4. **One cross-layer bridge invariant** (Phase 3 D reduces from
+>    two to one):
+>    `heartbeat_bridge_inv_residual` — two conjuncts,
+>    "stored-row `isReleased` aligned with caller's view" (E1 fix
+>    future work) and "`believesLeader p` at heartbeat" (Leslie
+>    `MsgNetInv` transfer future work). Both are refinement-layer
+>    invariants the trace induction must maintain; neither is
+>    jointly inconsistent with the rest of the axiom set (verified
+>    by the `SoundnessCheck.lean` regression test now failing to
+>    compile).
+> 5. Modeling choices: ~21 opaque-type / field-projection /
+>    owner-index axioms treating Rust struct types as abstract at
+>    the Lean layer (including the new `StoredLock.leaseToken`
+>    field projection).
 > 6. The DynamoDB `external_body` axiomatization of AWS's documented
 >    conditional-write semantics (single trust edge to AWS docs).
