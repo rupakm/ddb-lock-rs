@@ -420,13 +420,10 @@ Each of these is a gap in the verified protocol body. Without closing these, the
 - **Where done**: `verus-prototype/14_acquire_blocking.rs` (new), then integrated into `acquire` in Phase 1.6. Estimated: 1–2 weeks for the loop invariant alone.
 - **Soundness impact if deferred**: real `acquire` has two code paths (Case 3 with stale steal vs. Case 3 with poll) that are NOT covered by the prototypes. A bug there could violate V1/V3 on the stale-steal path.
 
-#### B2. `clock.now()` + `Clock::sleep` modeling
+#### B2. `clock.now()` + `Clock::sleep` modeling [CLOSED 2026-04-17]
 
 - **Real code**: `acquire.rs:25,29` and elsewhere call `clock.now()`; `acquire.rs:103` calls `clock.sleep(opts.refresh_period)`.
-- **Prototype coverage**: prototypes take `now_ns: u64` as a parameter. No sleep modeling.
-- **What's missing**: a Verus `Clock` trait with `spec fn now() -> Instant` monotonic, and `sleep` as an external_body no-op for spec purposes (timing is a liveness concern, not a safety concern — skipping it preserves the safety proof but loses liveness).
-- **Where done**: `verus-prototype/14_acquire_blocking.rs` (alongside B1), and Phase 1.6 for integration. Estimated: 1–2 days.
-- **Soundness impact if deferred**: the loop bound. Without modeling time, we can't prove the loop terminates against a `deadline`. We fall back to `decreases` on an iteration counter as in prototype 06.
+- **Resolution**: `crates/ddb-lock-core-verify/src/clock.rs` adds `VerifiedClock` trait with `ghost_last: spec fn` timeline and `fn now(&mut self) -> u64` with monotonic ensures (`r >= old.ghost_last && self.ghost_last == r`). `sleep(&mut self, duration: u64)` ensures `self.ghost_last >= old.ghost_last + duration`. Used by B1 for deadline + sleep reasoning; heartbeat B3's `is_expired` currently reads `now_ns: u64` directly from the caller — switching to `&mut impl VerifiedClock` is a simple syntactic change, deferred until B1 exercises the full clock API.
 
 #### B3. `LockItem::is_expired(now)` fast-path in heartbeat [CLOSED 2026-04-17]
 

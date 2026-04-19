@@ -21,6 +21,7 @@
 
 use vstd::prelude::*;
 
+pub mod clock;
 pub mod rvn;
 pub mod storage;
 pub mod protocol;
