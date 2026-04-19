@@ -8,7 +8,8 @@
 - v1 (commit `2b62390`): proposed porting `ddb-lock-core::protocol` to a parallel `ddb-lock-core-verus/` crate with a `state_machine!` wrapper for storage.
 - v2 (commit `3b17970`): discarded the port. Verify `ddb-lock-core` **in place** with Verus annotations on the existing trait and protocol functions. Committed a 7-part prototype (`verus-prototype/`) validating the trait-annotation pattern.
 - v3 (commit `217976e`): restored the Lean-direct VC-proof escape hatch that v2 accidentally dropped. Tiered architecture (§5).
-- **v3.1 (this revision)**: cleanup pass. §4 code sketch matches the trait-annotation shape (was stale state-machine-wrapper code). §6 diagram shows both Tier 1 and Tier 2/3 paths. §8 drops the stale vir_to_lean-coverage risk (resolved by prototype). §10 moves resolved questions (`vir_to_lean` generics, state-machine wrapper, loop+match, UUID freshness) to a "resolved" subsection with prototype citations. Only `&self`-vs-`&mut self` remains open. §11 added: concrete day-1 actions for Phase 1.
+- v3.1 (commit `7b1ffa7`): cleanup pass. §4 code sketch matches the trait-annotation shape. §6 diagram shows both tiers. §8 drops the stale vir_to_lean-coverage risk. §10 moves resolved questions to a "resolved" subsection. §11 added: day-1 plan.
+- **v3.2 (this revision)**: Phase 1 kicked off. §10 Q1 resolved (prototype 08). Cargo-feature integration hit a Verus tooling issue (`cargo verus verify` crashes on vstd version mismatch). §11 pivoted to a prototype-ladder approach: continue in `verus-prototype/` with standalone files that verify via `verus file.rs`, revisit cargo integration when tooling matures.
 
 ## 1. Where to cut the Rust implementation
 
@@ -350,14 +351,32 @@ The three non-local gates in `MsgLeaseLock` (`processHeartbeat` × 2, `recvRelea
 
 ## 11. Next step
 
-Concrete plan for the first day of Phase 1:
+### Day-1 findings (actual, vs. planned)
 
-1. **Settle §10 Q1.** Add `verus-prototype/08_wrapper_trait.rs` implementing Option A: two traits, with a `VerifiedLockStorage` wrapper whose `&mut self` methods delegate to `&self` methods of the real `LockStorage`. Prove a toy impl satisfies both. If it works cleanly, commit to Option A. Otherwise try Option B.
+| Planned step | Actual result |
+|---|---|
+| §10 Q1 prototype | ✓ Resolved via `verus-prototype/08_wrapper_trait.rs` (commit `ed72f7c`). Option A: separate `VerifiedLockStorage` trait with `&mut self`; real `LockStorage` stays untouched. |
+| Set up Cargo feature | ⚠ Tooling friction. `cargo-verus new` produces a template with `vstd = "=0.0.0-2026-03-22-0106"`; `cargo build` works, but `cargo verus verify` crashes with `unwrap on None` in `rust_verify/src/erase.rs:346` — a version mismatch between the locally-built `verus` binary and the crates.io-published `vstd`. |
+| Migrate `LockStorage::get` in place | Blocked by the tooling issue above. |
 
-2. **Set up the Cargo feature.** Add `[features] verus = []` to `ddb-lock-core/Cargo.toml`. Confirm `cargo build --features verus` vs `cargo build` both work on an empty `#[cfg(feature = "verus")] verus! { }` block.
+### Pivot
 
-3. **Migrate one trait method to Verus.** Start with `LockStorage::get` — the simplest. Add `spec fn ghost_items()` + `ensures` clause. Run `verus verify --features verus`. Should discharge trivially.
+**Stay in `verus-prototype/` for now.** Build up the full Verus-annotated protocol as a growing set of standalone files that verify via `verus file.rs` (which works reliably). We lose "single source of truth" — the verus files are parallel to the real `ddb-lock-core` code — but we preserve forward progress on the proof.
 
-4. **Continue through the other three storage methods** over the next 1–2 days.
+**Keep the Verus code small and focused.** Each prototype file tests a specific shape or shape-combination. When the shape stabilizes, write a single `ddb-lock-rs-verified/` file per protocol function (one for `acquire`, `heartbeat`, `release`), each standalone-compilable by `verus file.rs`.
 
-Then Phase 2 (annotating protocol functions) begins.
+**Revisit in-place cargo integration when tooling matures.** The `verus/vstd` version skew is a known Verus-side issue; likely fixable by pinning to a matching vstd or building vstd from the verus source tree. Worth trying once we have the full annotated protocol.
+
+### Revised Phase 1 plan
+
+1. ✓ Settle §10 Q1 — prototype 08 verifies.
+2. **Prototype 09**: full `VerifiedLockStorage` trait mirroring all four methods of `ddb-lock-core::LockStorage` (get, put_if_absent, update_if, delete_if), with complete ensures clauses matching §2. Validate that a generic caller using all four verifies.
+3. **Prototype 10**: first real protocol function — port `ddb-lock-core::protocol::acquire` body (just the new-lock path; §4 V1+V3+V6) into a Verus file that takes `&mut impl VerifiedLockStorage`. Verify.
+4. **Prototype 11**: acquire's stale-detection path.
+5. **Prototype 12**: heartbeat (§4 V4).
+6. **Prototype 13**: release (§4 V5).
+7. Once all four verify and discharge their ensures, regenerate `-V emit-lean=` outputs and start the Lean refinement proof.
+
+### Revised effort estimate
+
+Adding the tooling friction and explicit prototype ladder: **4–6 weeks** for Phase 1 instead of 3.5–5.5. The "in-place" savings from v2 are partially back on the table until tooling catches up.
