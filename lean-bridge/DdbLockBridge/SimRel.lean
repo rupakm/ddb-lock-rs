@@ -147,6 +147,29 @@ structure SimRelV2 {n : Nat} (hn : n ≥ 1) (r : RustState) (m : MsgLeaseState n
   nextToken_counter :
     r.nextLeaseToken = m.nextToken
 
+  /-- `believesLeader` coherence (Fix 2, 2026-04-19 later session):
+      whenever the Rust storage exposes an active holder at
+      `primaryKey`, Leslie's `believesLeader` flag for that principal
+      is `true`.
+
+      This replaces conjunct (3) of the former
+      `heartbeat_bridge_inv_residual` axiom. It is a consequence of
+      Leslie's `MsgNetInv.holder_believes` specialized to our
+      `network_clean` precondition, carried directly as a simulation-
+      relation field rather than threaded as an extra hypothesis.
+
+      Preservation sketch (each `*_refines` obligation maintains it):
+      * Initial state: `rustHolder = none`, vacuously true.
+      * Acquire Ok-case: Leslie's `recvAcquireResp` sets
+        `believesLeader p := true` for the new holder `p`.
+      * Heartbeat Ok-case: `recvHeartbeatResp` does not change
+        `believesLeader`; same principal carries over via `hSim`.
+      * Release Ok-case: `rustHolder rPost = none`, vacuously true.
+      * Err / leaseExpired: stutter transfers `hSim` unchanged. -/
+  believesLeader_coherence :
+    ∀ sl, rustHolder r = some sl →
+          m.believesLeader (ownerToFinN n hn sl.owner) = true
+
 /-! ## Discharged non-local gates — note
 
 §6: "The `processHeartbeat` non-local gates (documented in the

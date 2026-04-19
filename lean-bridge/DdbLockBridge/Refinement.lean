@@ -99,12 +99,13 @@ theorem acquire_refines
     have hHolder : rustHolder rPost = rustHolder rPre := by
       unfold rustHolder
       rw [hItemsPrimary]
-    refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hHolder]; exact hSim.holder_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.token_eq sl hSl
     · rw [hHolder]; exact hSim.leaseActive_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.nextToken_coherence sl hSl
     · rw [hCtr]; exact hSim.nextToken_counter
+    · intro sl hSl; rw [hHolder] at hSl; exact hSim.believesLeader_coherence sl hSl
   -- Case-split on the result.
   cases hr : result with
   | err =>
@@ -222,7 +223,7 @@ theorem acquire_refines
           rfl
       refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
       -- Rebuild `SimRelV2` on (rPost, m3).
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · -- network_clean: m3.network = [].
         -- m1.network = mPre.network ++ [acquireReq p] = [acquireReq p] (by network_clean).
         -- m1.network.erase acquireReq = [].
@@ -269,6 +270,16 @@ theorem acquire_refines
         show rPost.nextLeaseToken = mPre.nextToken + 1
         rw [hCtrBump]
         rw [hSim.nextToken_counter]
+      · -- believesLeader_coherence (Fix 2, 2026-04-19): Leslie's
+        -- `recvAcquireResp` sets `believesLeader p := true` for the
+        -- new holder. `m3.believesLeader q = if q = p then true else ...`,
+        -- so for `q = ownerToFinN item.stored.owner = p` we get `true`.
+        intro sl hSl
+        rw [hRustPost] at hSl
+        cases hSl
+        show (if ownerToFinN n hn item.stored.owner = p then true
+              else m2.believesLeader (ownerToFinN n hn item.stored.owner)) = true
+        simp [p]
     · -- Non-primary-key acquire: out of scope for single-key refinement.
       --
       -- **Design choice (Phase 3 D, 2026-04-19)**: the single-key
@@ -371,22 +382,15 @@ theorem heartbeat_refines
             rPost.nextLeaseToken = rPre.nextLeaseToken) ∧
       (∀ k, k ≠ (lockPre.stored).key → rPost.items k = rPre.items k) ∧
       (∀ x, rPre.usedRvns x → rPost.usedRvns x))
-    -- Residual bridge hypothesis (E1 fix landed, 2026-04-19 later):
-    -- Phase 2's `heartbeat_bridge_inv` had three conjuncts; conjunct
-    -- (1) "rvnToNat image preservation" is a PROVEN consequence of the
-    -- Phase-3-D `leaseToken`-carrying contract, and conjunct (2)
-    -- "storage `isReleased` alignment" is now ALSO a proven consequence
-    -- of the E1-fixed heartbeat contract — the strengthened `update_if`
-    -- CAS plus the new `sl.isReleased = false` witness in the pre-state
-    -- CAS bundle make the alignment a theorem-from-contract. Only
-    -- conjunct (3) `believesLeader p` (Leslie `MsgNetInv.holder_believes`
-    -- transfer) remains refinement-layer; still threaded as a
-    -- hypothesis here, but the Ok-case below no longer consumes an
-    -- `isReleased`-alignment bridge fact.
-    (hBridge :
-      result = HeartbeatResult.ok →
-        -- (3) Principal believes leader.
-        mPre.believesLeader (ownerToFinN n hn (lockPre.stored).owner) = true) :
+    -- Fix 2 (2026-04-19 later session): the last bridge hypothesis —
+    -- `mPre.believesLeader p = true` — is no longer threaded as an
+    -- extra parameter. It is now a direct consequence of
+    -- `SimRelV2.believesLeader_coherence` (a new field on `SimRelV2`
+    -- whose preservation is discharged at each of the three per-call
+    -- obligations + the initial state). Combined with Fix 1's drop of
+    -- the `isReleased`-alignment conjunct, the heartbeat refinement
+    -- proof is now fully closed from contract + `hSim` alone. -/
+    :
     ∃ (mPost : MsgLeaseState n),
       Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
   -- Unpack hCall into (ensures, frame, rvn-monotone).
@@ -402,12 +406,13 @@ theorem heartbeat_refines
     have hHolder : rustHolder rPost = rustHolder rPre := by
       unfold rustHolder
       rw [hItemsPrimary]
-    refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hHolder]; exact hSim.holder_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.token_eq sl hSl
     · rw [hHolder]; exact hSim.leaseActive_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.nextToken_coherence sl hSl
     · rw [hCtr]; exact hSim.nextToken_counter
+    · intro sl hSl; rw [hHolder] at hSl; exact hSim.believesLeader_coherence sl hSl
   -- Case-split on the result.
   cases hr : result with
   | err =>
@@ -431,10 +436,6 @@ theorem heartbeat_refines
     -- consequence of the strengthened `update_if` CAS.
     obtain ⟨slPre, hPreEntry, hPreSlOwner, _hPreSlRvn, hSlReleasedFalse,
             hPreSlTokenEq⟩ := hPreCAS
-    -- Apply `hBridge` to get the sole remaining bridge fact
-    -- (believesLeader coherence; see Fix 2 / SimRelV2 augmentation
-    -- for the plan to discharge it).
-    have hBridgeBelieves := hBridge hr
     -- Primary-key heartbeat is the only case (hKeyPrim enforces it).
     have hKey : (lockPre.stored).key = primaryKey := hKeyPrim
     -- Derive lockPost.stored.isReleased = false.
@@ -481,6 +482,13 @@ theorem heartbeat_refines
       have := hSim.nextToken_coherence slPre hRustPre
       rw [hSlTokenEq] at this
       exact this
+    -- `mPre.believesLeader p = true` derived from
+    -- `hSim.believesLeader_coherence` (Fix 2, 2026-04-19 later). Was
+    -- formerly supplied as `hBridge hr` — now a theorem-from-SimRel.
+    have hBridgeBelieves : mPre.believesLeader p = true := by
+      have := hSim.believesLeader_coherence slPre hRustPre
+      rw [hSlPEq] at this
+      exact this
     -- Build the three intermediate abstract states.
     let m1 : MsgLeaseState n :=
       { mPre with network := mPre.network ++ [Msg.heartbeatReq p token] }
@@ -526,7 +534,7 @@ theorem heartbeat_refines
       · rfl
     refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
     -- Rebuild `SimRelV2` on (rPost, m3).
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · -- network_clean: m3.network = [].
       have hm1_net : m1.network = mPre.network ++ [Msg.heartbeatReq p token] := rfl
       have hm1_erase : m1.network.erase (Msg.heartbeatReq p token) = [] := by
@@ -573,6 +581,23 @@ theorem heartbeat_refines
       show rPost.nextLeaseToken = mPre.nextToken
       rw [hCtrPreserved]
       exact hSim.nextToken_counter
+    · -- believesLeader_coherence (Fix 2, 2026-04-19 later):
+      -- `processHeartbeat` / `recvHeartbeatResp` do not touch
+      -- `believesLeader` — the field is inherited verbatim from
+      -- `mPre` through `m1`/`m2`/`m3`. `lockPost.owner = lockPre.owner`
+      -- (from `hOwnerEq`) so the new-holder principal equals `p`. The
+      -- pre-state fact `mPre.believesLeader p = true` is supplied by
+      -- the last remaining `hBridge` conjunct; after Fix 2's
+      -- preservation proof this is available directly from `hSim`.
+      intro sl hSl
+      rw [hRustPost] at hSl
+      cases hSl
+      show m3.believesLeader (ownerToFinN n hn (lockPost.stored).owner) = true
+      show mPre.believesLeader (ownerToFinN n hn (lockPost.stored).owner) = true
+      have hOwnerMatch : ownerToFinN n hn (lockPost.stored).owner = p := by
+        simp [p, hOwnerEq]
+      rw [hOwnerMatch]
+      exact hBridgeBelieves
 
 /-! ## Obligation 3: `release_refines`
 
@@ -626,12 +651,13 @@ theorem release_refines
     have hHolder : rustHolder rPost = rustHolder rPre := by
       unfold rustHolder
       rw [hItemsPrimary]
-    refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hHolder]; exact hSim.holder_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.token_eq sl hSl
     · rw [hHolder]; exact hSim.leaseActive_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.nextToken_coherence sl hSl
     · rw [hCtrPreserved]; exact hSim.nextToken_counter
+    · intro sl hSl; rw [hHolder] at hSl; exact hSim.believesLeader_coherence sl hSl
   -- Case-split on the result.
   cases hr : result with
   | err =>
@@ -685,7 +711,7 @@ theorem release_refines
           rw [hKey] at hPreEntry
           rw [hPreEntry]
           simp [hActive]
-        refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_⟩
+        refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
         · rw [hRustPost]
           have := hSim.holder_eq; rw [hRustPre] at this; exact this
         · intro sl hSl; rw [hRustPost] at hSl; cases hSl
@@ -693,6 +719,8 @@ theorem release_refines
           have := hSim.leaseActive_eq; rw [hRustPre] at this; exact this
         · intro sl hSl; rw [hRustPost] at hSl; cases hSl
         · rw [hCtrPreserved]; exact hSim.nextToken_counter
+        · -- believesLeader_coherence: rustHolder rPost = none, vacuous.
+          intro sl hSl; rw [hRustPost] at hSl; cases hSl
       · -- Pre-state entry is active (not released). Fire the three-step
         -- Leslie sub-trace.
         have hReleasedFalse : slPre.isReleased = false := by
@@ -767,7 +795,7 @@ theorem release_refines
               simp at hmem
           · rfl
         refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
-        refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+        refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
         · -- network_clean: m3.network = [].
           show m2.network.erase (Msg.releaseResp p token) = []
           have hm1 : m1.network = mPre.network ++ [Msg.releaseReq p token] := rfl
@@ -786,6 +814,9 @@ theorem release_refines
           show rPost.nextLeaseToken = m3.nextToken
           show rPost.nextLeaseToken = mPre.nextToken
           rw [hCtrPreserved]; exact hSim.nextToken_counter
+        · -- believesLeader_coherence: `rustHolder rPost = none`,
+          -- vacuously true.
+          intro sl hSl; rw [hRustPost] at hSl; cases hSl
 
 /-! ## Top theorem: trace refinement
 
@@ -1022,35 +1053,29 @@ theorem acquire_bridge_inv
   rw [hStamp]
   exact hSim.nextToken_counter
 
-/-- Residual bridge invariant consumed by `heartbeat_refines`.
+/-! ### `heartbeat_bridge_inv_residual` — ELIMINATED
 
-    After the E1 fix landed (2026-04-19 later session), the only
-    remaining axiomatic claim is:
+The Phase-2 and Phase-3 `heartbeat_bridge_inv_residual` axiom no
+longer exists. Its three historic conjuncts are now all
+theorems-from-contract / theorems-from-SimRel:
 
-    (3) principal believes itself the leader — Leslie
-        `MsgNetInv.holder_believes` transfer, out of scope for the
-        pre-Fix-2 `SimRelV2`.
+* **(1)** `rvnToNat postRvn = rvnToNat preRvn` — provable from the
+  Phase 3 D heartbeat contract (`(lockPost.stored).leaseToken =
+  (lockPre.stored).leaseToken`) + `SimRelV2.token_eq`'s switch to
+  `leaseToken`.
+* **(2)** storage-row `isReleased` aligned with caller's view —
+  provable from the E1-fixed heartbeat contract: the strengthened
+  `update_if` CAS pins the pre-state row's `is_released = false`
+  and the contract's pre-state CAS witness now carries that
+  conjunct directly.
+* **(3)** principal believes itself the leader — provable from
+  `SimRelV2.believesLeader_coherence` (Fix 2, 2026-04-19 later
+  session), a new SimRelV2 field whose preservation is discharged
+  at each of the three per-call obligations + the initial state.
 
-    The former conjuncts are eliminated:
-
-    * (1) `rvnToNat postRvn = rvnToNat preRvn` — provable from the
-      Phase 3 D heartbeat contract (`(lockPost.stored).leaseToken =
-      (lockPre.stored).leaseToken`) + `SimRelV2.token_eq`'s switch
-      to `leaseToken`.
-    * (2) storage-row `isReleased` aligned with caller's view —
-      provable from the E1-fixed heartbeat contract: the
-      strengthened `update_if` CAS pins the pre-state row's
-      `is_released = false` and the contract's pre-state CAS
-      witness now carries that conjunct. -/
-axiom heartbeat_bridge_inv_residual
-    {n : Nat} (hn : n ≥ 1)
-    (rPre : RustState)
-    (lockPre : LockItem)
-    (result : HeartbeatResult)
-    (mPre : MsgLeaseState n)
-    (_hSim : SimRelV2 hn rPre mPre) :
-    result = HeartbeatResult.ok →
-      mPre.believesLeader (ownerToFinN n hn (lockPre.stored).owner) = true
+With all three conjuncts grounded, the residual axiom was deleted
+wholesale (see commit history). `ddb_lock_rs_writes_serialized`
+depends on one fewer axiom. -/
 
 /-! ## Top theorem: trace induction
 
@@ -1085,10 +1110,14 @@ theorem ddb_lock_rs_refines_msg_lease_lock
       obtain ⟨mFinal, hStar_tail, hSimFinal⟩ := ih m' hSim'
       exact ⟨mFinal, Star.trans hStar_pre hStar_tail, hSimFinal⟩
     | heartbeat lockPre lockPost now opts r hKeyPrim hContract =>
-      have hBridge := heartbeat_bridge_inv_residual hn rA lockPre r mInit hSim
+      -- Fix 2 (2026-04-19 later): `heartbeat_refines` no longer
+      -- requires a bridge hypothesis. The `believesLeader` fact is
+      -- derived from `SimRelV2.believesLeader_coherence` in the per-
+      -- call proof; conjunct (2) `isReleased` alignment was absorbed
+      -- into the strengthened heartbeat contract by Fix 1.
       obtain ⟨m', hStar_pre, hSim'⟩ :=
         heartbeat_refines hn rA rB lockPre lockPost now opts r mInit hSim
-          hKeyPrim hContract hBridge
+          hKeyPrim hContract
       obtain ⟨mFinal, hStar_tail, hSimFinal⟩ := ih m' hSim'
       exact ⟨mFinal, Star.trans hStar_pre hStar_tail, hSimFinal⟩
     | release lock opts r hKeyPrim hContract =>
