@@ -482,11 +482,30 @@ Each of these is a gap in the verified protocol body. Without closing these, the
 
 #### D1. Move annotations from `verus-prototype/` into `ddb-lock-core` [CRITICAL]
 
-- **Current state**: Annotations live as parallel Verus files mirroring the real code. The REAL `ddb-lock-core` is unverified.
-- **What's missing**: Move the Verus-annotated functions INTO `ddb-lock-core/src/storage.rs` and `crates/ddb-lock-core/src/protocol/{acquire,heartbeat,release}.rs` under `verus! { }` blocks, gated by `#[cfg(feature = "verus")]`.
-- **Blocker**: `cargo verus verify` crashes on vstd version mismatch (see §11). Workarounds: (a) fix vstd version skew by building vstd from local verus source, (b) invoke `verus` manually on each file with `--extern vstd=...`, (c) switch to a different integration path.
-- **Where done**: **Phase 1.8 (new)**: tooling integration. Blocks all other Phase 1.5/1.6/1.7 work since they need this to run. Estimated: 3–7 days depending on which workaround succeeds.
-- **Soundness impact if deferred**: **the current prototypes do NOT verify `ddb-lock-core`.** They verify *a textual mirror* of it. Until D1 is done, the refinement proof rests on a manual review that the Verus code matches the Rust code — which is essentially what the v1 plan's "port" did. The in-place promise from v2 is not realized until D1.
+- **Current state (resolved 2026-04-17)**: `cargo verus verify` works against an in-workspace crate using path-based `vstd` from `../verus/source/vstd`. The vstd version skew described in the original v3.3 text was the result of crates.io vstd being mismatched against the locally-built verifier — replacing with a path dep fixes it. See new subsection D1.1 below for the chosen pattern and its caveats. The first end-to-end verification against workspace code ran successfully (`ddb-lock-core-verify`: 1 verified, 0 errors; vstd: 1535 verified, 0 errors).
+- **What's missing**: Migrate the 13 prototypes (non-blocking acquire, blocking acquire once Phase 1.6 lands, heartbeat, release, C1 MemStorage impl proof) into `crates/ddb-lock-core-verify/src/`, consuming real types from `ddb-lock-core` as they are real-type-migrated (Phase 1.5).
+- **Where done**: **Phase 1.8 (in progress)**: skeleton landed — see D1.1. Remaining: populate with real protocol bodies as Phase 1.5/1.6/1.7 advance.
+- **Soundness impact if deferred**: **the prototypes in `verus-prototype/` do NOT verify `ddb-lock-core`.** They verify *a textual mirror* of it. Until the verify crate carries the full protocol bodies backed by Phase 1.5 real types, the refinement proof rests on manual correspondence review, same as v1. The in-place promise from v2 is only partially realized: we now have an in-tree verification path, but the content it verifies is still the prototype skeleton, not the full real code.
+
+#### D1.1. Chosen integration pattern: sibling `ddb-lock-core-verify` crate [DECIDED 2026-04-17]
+
+Three variants were evaluated:
+
+1. **`#[cfg(feature = "verus")]` gate on `ddb-lock-core` with optional `vstd` dep.** Attractive (minimum footprint, annotations sit next to the code they annotate) — FAILS. `cargo-verus` does not forward `--features` to its internal `cargo metadata` call (`source/cargo-verus/src/subcommands.rs:234`, gated by `for_cargo_metadata = true`). Optional deps are invisible to the verus driver's metadata walk, so `vstd` never gets its `.vir` file emitted and the driver aborts with `The verus_builtin crate was not imported`. Would require an upstream cargo-verus patch (trivial — lift the `features` push out of the `!for_cargo_metadata` guard) but we don't want Phase 1 blocked on upstreaming.
+
+2. **Always-on non-optional `vstd` dep inside `ddb-lock-core`.** Works, but pulls ~15 verus crates (vstd, verus_builtin, verus_state_machines_macros, verus_builtin_macros, syn/quote/proc-macro2, prettyplease, …) into every `cargo build`, for zero runtime benefit (vstd erases). Adds ~20–30s to cold builds and enlarges the dep graph for downstream consumers. Rejected.
+
+3. **Sibling crate `ddb-lock-core-verify` with non-optional `vstd` + `[package.metadata.verus] verify = true`, excluded from workspace `default-members`.** Chosen. `ddb-lock-core` stays clean (zero verus deps). Ordinary `cargo build` / `cargo test` skip the verify crate entirely. Verification is a one-line invocation: `cargo verus verify -p ddb-lock-core-verify`. Annotations live in a dedicated tree (`crates/ddb-lock-core-verify/src/`) that mirrors `ddb-lock-core/src/` module-for-module, so "where the changes are" is answered by `git diff crates/ddb-lock-core-verify/`.
+
+**Pattern rules** (locked in):
+
+- `crates/ddb-lock-core-verify/Cargo.toml` uses **direct path deps**, not workspace inheritance, for `vstd` / `verus_builtin` / `verus_builtin_macros`. Workspace inheritance of those three triggers "`ensures` not found in scope" errors during vstd compilation (`source/vstd/state_machine_internal.rs`). This is a tertiary cargo-verus / workspace-resolver interaction; direct path deps sidestep it.
+- `crates/ddb-lock-core-verify/src/lib.rs` starts with `use vstd::prelude::*;` at the crate root. A `verus! { … }` block may appear at the root or in any submodule, provided vstd is in scope.
+- The workspace `Cargo.toml` lists `ddb-lock-core-verify` as a member **and** in `default-members` omits it. Ordinary `cargo build` / `cargo test` then skip it entirely; downstream consumers of the workspace see no verus deps.
+- **Clean builds matter.** Switching between `cargo build` and `cargo verus verify` benefits from a `cargo clean` between runs. Stale incremental artifacts from a non-verus build can fool the verus driver into thinking vstd has no `.vir` file, producing the "verus_builtin crate was not imported" error on the downstream crate. The first `cargo verus verify` after a feature/structure change should be preceded by `cargo clean`.
+- **Ghost-state stubs vs. real types.** The verify crate currently uses `u64` stand-ins for `LockKey`/`Uuid`/`Instant` (same as the prototypes). Phase 1.5 migrates those to the real types from `ddb-lock-core::types`. Until then, the verify crate's ghost types are its own `StoredLock` struct, not the real one — protocol mirrors parameterize over the ghost type and the mapping happens at Phase 1.8 completion.
+
+**Upstream issue to file (not a blocker here):** cargo-verus should pass `--features` / `--no-default-features` / `--all-features` through to the `cargo metadata` call, not just to the downstream `cargo build`. Fix is a ~4-line edit to `source/cargo-verus/src/subcommands.rs:204-272` (lift the features push out of the `!for_cargo_metadata` guard). File when convenient; does not block any Phase 1 work under variant 3.
 
 #### D2. `verus -V emit-lean` smoke test
 
@@ -510,11 +529,11 @@ These are NOT gaps to close for the bridge proof per §1. Listed so nothing is f
 | **Phase 1.5** | Real-type migration (A, B3, B4, B5, B6) | D1 | 1–2 weeks |
 | **Phase 1.6** | Stale-detection loop in `acquire` (B1, B2) | D1, 1.5 | 1–2 weeks |
 | **Phase 1.7** | Concrete impl proofs (C1, C2) | D1, 1.5 | 1–2 weeks |
-| **Phase 1.8** | Tooling integration (D1) | — | 3–7 days (**BLOCKER**) |
+| **Phase 1.8** | Tooling integration (D1). Skeleton landed 2026-04-17 — `ddb-lock-core-verify` crate verifies end-to-end. Remaining: port prototype bodies 10–13 + C1 impl proof into the verify crate. | — | 1–3 days (skeleton done) |
 | **Phase 1.9** | `emit-lean` for Lean-bridge inputs (D2) | 1.5, 1.6, 1.7 | 1 day |
 | Phase 2+ | Lean-side refinement proof (unchanged from §6) | 1.9 | 3–5 weeks |
 
-**Total Phase 1**: ~6–10 weeks. Phase 1.8 (tooling) is the critical blocker — everything else waits on it.
+**Total Phase 1**: ~6–10 weeks. ~~Phase 1.8 (tooling) is the critical blocker — everything else waits on it.~~ Phase 1.8 skeleton landed 2026-04-17; the verify crate compiles + verifies end-to-end. Phase 1.5/1.6/1.7 can now start in parallel, each contributing files to `crates/ddb-lock-core-verify/src/`.
 
 ### Priority before moving to Phase 2
 

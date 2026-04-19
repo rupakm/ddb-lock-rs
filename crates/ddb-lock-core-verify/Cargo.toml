@@ -1,0 +1,35 @@
+[package]
+name = "ddb-lock-core-verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# This crate holds the Verus-annotated shadow traits + protocol mirrors for
+# `ddb-lock-core`. It compiles as plain Rust under `cargo build` (annotations
+# erase via vstd) and verifies under `cargo verus verify`. The main
+# `ddb-lock-core` crate has no Verus deps, so the ordinary build path is
+# unchanged.
+#
+# Excluded from `default-members` at the workspace root so `cargo build`
+# (no args) does not build it. Enable with `-p ddb-lock-core-verify`.
+#
+# Why a separate crate rather than a `--features verus` gate on `ddb-lock-core`?
+# cargo-verus 0.0.0-2026-03-22-0106 does not forward `--features` to its
+# internal `cargo metadata` call, so optional deps stay invisible to the
+# verus driver (see bridge-plan.md §12 Phase 1.8). Non-optional `vstd` is the
+# only reliable way today; pulling that into `ddb-lock-core` would force
+# every downstream `cargo build` to compile ~15 verus crates. Split crate
+# keeps that cost contained to the verification workflow.
+
+[dependencies]
+ddb-lock-core = { path = "../ddb-lock-core" }
+# Direct path deps (not workspace-inherited). Workspace inheritance of
+# `vstd`/`verus_builtin_macros` triggers a build error in the verus driver;
+# see bridge-plan.md §12 Phase 1.8.
+vstd = { path = "../../../verus/source/vstd" }
+verus_builtin = { path = "../../../verus/source/builtin" }
+verus_builtin_macros = { path = "../../../verus/source/builtin_macros" }
+
+[package.metadata.verus]
+verify = true

@@ -2,6 +2,17 @@
 resolver = "2"
 members = [
     "crates/ddb-lock-core",
+    "crates/ddb-lock-core-verify",
+    "crates/ddb-lock-memory",
+    "crates/ddb-lock-client",
+    "crates/ddb-lock-dynamodb",
+    "examples",
+]
+# Exclude the verify crate from default `cargo build`/`cargo test` runs so
+# the ordinary build is not burdened with vstd + verus macro expansion.
+# Run `cargo verus verify -p ddb-lock-core-verify` to verify.
+default-members = [
+    "crates/ddb-lock-core",
     "crates/ddb-lock-memory",
     "crates/ddb-lock-client",
     "crates/ddb-lock-dynamodb",
@@ -20,6 +31,15 @@ thiserror = "1"
 parking_lot = "0.12"
 bytes = "1"
 tracing = "0.1"
+
+# Verus verification (path-based). The `vstd` crate compiles as erased Rust
+# when built via cargo, so the same source file is both runnable (cargo
+# build) and verifiable (cargo verus verify). Only depended on by the
+# ddb-lock-core-verify crate; the production crates have no verus deps.
+# See bridge-plan.md §12 Phase 1.8.
+vstd = { path = "../verus/source/vstd" }
+verus_builtin = { path = "../verus/source/builtin" }
+verus_builtin_macros = { path = "../verus/source/builtin_macros" }
 
 # Dev
 proptest = "1"
