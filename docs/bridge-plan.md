@@ -467,13 +467,12 @@ Each of these is a gap in the verified protocol body. Without closing these, the
 - **Where done**: **Phase 1.7 (new)**: MemStorage verification. Estimated: 1–2 weeks.
 - **Soundness impact if deferred**: Trait specs are UNVERIFIED axioms. A MemStorage bug would silently break the refinement chain.
 
-#### C2. `DynamoDbStorage` axiomatized as `#[verifier::external_body]`
+#### C2. `DynamoDbStorage` axiomatized as `#[verifier::external_body]` [CLOSED 2026-04-17]
 
 - **Real code**: `crates/ddb-lock-dynamodb/src/storage.rs` — wraps AWS SDK.
-- **Prototype coverage**: none.
-- **What's missing**: add `#[verifier::external_body]` wrapper with a trust comment explaining that DynamoDB's documented conditional-write semantics satisfy the trait ensures.
-- **Where done**: Phase 1.7 alongside C1. Estimated: hours.
-- **Soundness impact if deferred**: we trust AWS DynamoDB's docs — explicit axiom makes this visible.
+- **Resolution**: `crates/ddb-lock-core-verify/src/dynamodb_impl.rs` adds `VerifiedDynamoDbStorage { inner: DynamoDbStorage }` with an `impl VerifiedLockStorage`. All four methods (`get`, `put_if_absent`, `update_if`, `delete_if`) are `#[verifier::external_body]` and delegate to the real `DynamoDbStorage`. The `spec fn ghost_items` is `uninterp` — verus trusts the trait ensures as axioms relating pre/post states. A smoke-test generic caller `smoke_get_through_trait<S: VerifiedLockStorage>` verifies against the impl, confirming the trait wire-up.
+- **Trust boundary**: the entire file is a trust axiom. Conversion helpers (verify shadow types ↔ real `ddb_lock_core` types) live outside the `verus! { }` block — plain Rust. Soundness depends on DynamoDB's documented conditional-write semantics (`attribute_not_exists(pk)` for put, CAS on rvn+owner for update/delete with ConsistentRead for get) matching our trait's ensures. If AWS ever changes those semantics, this file is the canonical audit point.
+- **Uses**: Phase 2+ refinement proof can now instantiate `acquire_nonblock` / `acquire_blocking` / `heartbeat` / `release` against a real DynamoDB deployment and carry the V1–V6 guarantees through to the actual wire protocol.
 
 ### D. Tooling integration
 

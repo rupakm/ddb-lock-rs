@@ -26,3 +26,4 @@ pub mod clock;
 pub mod rvn;
 pub mod storage;
 pub mod protocol;
+pub mod dynamodb_impl;
