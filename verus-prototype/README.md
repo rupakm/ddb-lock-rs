@@ -2,6 +2,10 @@
 
 Progressively larger Verus experiments validating the trait-annotation pattern proposed in `../docs/bridge-plan.md`. All pass `verus verify` with zero errors.
 
+> **IMPORTANT — READ FIRST.** These prototypes use simplified types (`u64` stand-ins for `Uuid`/`String`/`Instant`), omit the `data: Option<Vec<u8>>` field from `StoredLock`, omit the stale-detection poll loop from `acquire`, and live in standalone files rather than annotating the real `ddb-lock-core` source. They validate that the Verus pattern WORKS; they do **NOT** verify the actual `ddb-lock-core` implementation.
+>
+> See `../docs/bridge-plan.md` §12 "Deferred work and required follow-ups" for the complete enumeration of gaps and the sub-phases (1.5–1.9) that must complete before the refinement proof claims to verify the real code.
+
 ## Results
 
 | File | Goal | Result |
@@ -38,15 +42,23 @@ All three ensures families from `bridge-plan.md` §3 have been discharged by Ver
 
 - `cargo verus verify` (the intended integration path for in-place annotations) crashes on vstd version mismatch. Standalone `verus file.rs` works reliably. Prototypes use the standalone path.
 
-## Deferred
+## Deferred (see `../docs/bridge-plan.md` §12 for full accounting)
 
-- **Stale-detection poll loop** — the real `protocol::acquire`'s Case 3 with `loop { match ...; continue; }` + `Option<(Rvn, Instant)>` observation state + `deadline` check. Prototype 06 validated that the shape verifies; integrating it into a full `acquire_blocking` prototype is the next step if/when needed. For the Lean refinement proof, the non-blocking `acquire` from prototype 11 is sufficient to establish the core ensures; the blocking variant is a retry wrapper around the same ensures.
-- **Real types** (`Uuid`, `String`, `Option<Vec<u8>>`, `Instant`/`Duration`) — prototypes use `u64` stand-ins. Port to real types will surface friction with `vstd` collection types but shouldn't affect the ensures shape.
-- **Cargo integration** — blocked on vstd version skew. Revisit after tooling matures.
+Summary pointers; the plan's §12 has file/line references for each:
 
-## Next step
+- **Real-type migration** (Phase 1.5). `u64` → `Uuid`/`String`/`Instant`; add `data: Option<Vec<u8>>` to `StoredLock`; add `Duration` for `lease_duration`.
+- **Blocking acquire with stale-detection loop** (Phase 1.6). Prototype 06 validated the shape; not yet integrated into a full `acquire_blocking` prototype. Real `ddb-lock-core::protocol::acquire` has this; without it, soundness is incomplete.
+- **`is_expired(now)` fast-path in heartbeat** (Phase 1.5). Real code short-circuits; prototype 12 doesn't model it.
+- **`opts.new_data` tri-state** (Phase 1.5). Real heartbeat/release preserve, clear, or set the `data` field via `Option<Option<Vec<u8>>>`. Prototype ignores.
+- **Fresh RVN generation integrated into protocol bodies** (Phase 1.5). Prototype 07 has the ghost-Set pattern in isolation; prototypes 10–13 take `fresh_rvn: u64` from the caller — freshness is an assumed precondition, not proved.
+- **Concrete impl proofs** (Phase 1.7). `MemStorage` doesn't implement `VerifiedLockStorage` with a proof; `DynamoDbStorage` isn't wrapped with `#[verifier::external_body]` + axiom.
+- **Tooling integration** (Phase 1.8, CRITICAL BLOCKER). Annotations must move from this directory into `ddb-lock-core` source. Currently blocked on `cargo verus verify` vs. vstd version skew.
 
-Run `verus -V emit-lean` on 11 / 12 / 13 to produce `GeneratedStandalone.lean` + `GeneratedVCs.lean` for each. That gives the first concrete Lean input for the refinement proof — `VerusContracts.lean` axioms (per `bridge-plan.md` §5 Tier 1) — which feeds into `SimRel.lean` and `Refinement.lean` (Phases 4–8 of the plan).
+## Next step (only AFTER Phase 1.5–1.8 are addressed)
+
+Run `verus -V emit-lean` on the fully-migrated (real-types, blocking acquire, all impls proved) code, producing `GeneratedStandalone.lean` + `GeneratedVCs.lean`. That feeds `VerusContracts.lean` axioms which feed `SimRel.lean` and `Refinement.lean` (Phases 4–8 of the plan).
+
+Running `emit-lean` on the current simplified prototypes is premature — the Lean axioms would reference `u64` types and be non-portable to the real-type version.
 
 ## Running
 

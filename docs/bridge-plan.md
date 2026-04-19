@@ -9,7 +9,8 @@
 - v2 (commit `3b17970`): discarded the port. Verify `ddb-lock-core` **in place** with Verus annotations on the existing trait and protocol functions. Committed a 7-part prototype (`verus-prototype/`) validating the trait-annotation pattern.
 - v3 (commit `217976e`): restored the Lean-direct VC-proof escape hatch that v2 accidentally dropped. Tiered architecture (§5).
 - v3.1 (commit `7b1ffa7`): cleanup pass. §4 code sketch matches the trait-annotation shape. §6 diagram shows both tiers. §8 drops the stale vir_to_lean-coverage risk. §10 moves resolved questions to a "resolved" subsection. §11 added: day-1 plan.
-- **v3.2 (this revision)**: Phase 1 kicked off. §10 Q1 resolved (prototype 08). Cargo-feature integration hit a Verus tooling issue (`cargo verus verify` crashes on vstd version mismatch). §11 pivoted to a prototype-ladder approach: continue in `verus-prototype/` with standalone files that verify via `verus file.rs`, revisit cargo integration when tooling matures.
+- v3.2 (commit `7b3b8e3`): Phase 1 kicked off. §10 Q1 resolved (prototype 08). Cargo-feature integration hit a Verus tooling issue (`cargo verus verify` crashes on vstd version mismatch). §11 pivoted to a prototype-ladder approach: continue in `verus-prototype/` with standalone files that verify via `verus file.rs`, revisit cargo integration when tooling matures.
+- **v3.3 (this revision)**: honest accounting of simplifications. The prototypes 10–13 use stand-in types (`u64` for `Uuid`/`String`/`Instant`), omit the stale-detection poll loop, omit the `data: Option<Vec<u8>>` field from `StoredLock`, and don't verify the real `ddb-lock-core` source (they verify standalone mirrors). This is a significant gap if the goal is verifying the ACTUAL implementation. §12 added: "Deferred work and required follow-ups", enumerating every gap with concrete file pointers and estimating Phase 1 at 6–10 weeks (up from 4–6). Phase 1 now explicitly decomposed into sub-phases 1.5–1.9 covering type migration, blocking acquire, concrete impl proofs, tooling integration, and Lean emission.
 
 ## 1. Where to cut the Rust implementation
 
@@ -370,13 +371,151 @@ The three non-local gates in `MsgLeaseLock` (`processHeartbeat` × 2, `recvRelea
 ### Revised Phase 1 plan
 
 1. ✓ Settle §10 Q1 — prototype 08 verifies.
-2. **Prototype 09**: full `VerifiedLockStorage` trait mirroring all four methods of `ddb-lock-core::LockStorage` (get, put_if_absent, update_if, delete_if), with complete ensures clauses matching §2. Validate that a generic caller using all four verifies.
-3. **Prototype 10**: first real protocol function — port `ddb-lock-core::protocol::acquire` body (just the new-lock path; §4 V1+V3+V6) into a Verus file that takes `&mut impl VerifiedLockStorage`. Verify.
-4. **Prototype 11**: acquire's stale-detection path.
-5. **Prototype 12**: heartbeat (§4 V4).
-6. **Prototype 13**: release (§4 V5).
-7. Once all four verify and discharge their ensures, regenerate `-V emit-lean=` outputs and start the Lean refinement proof.
+2. ✓ Prototype 09 — full `VerifiedLockStorage` trait + exercise-all caller.
+3. ✓ Prototype 10 — `acquire` new-lock path.
+4. ✓ Prototype 11 — `acquire` non-blocking (all three cases, no poll loop).
+5. ✓ Prototype 12 — `heartbeat`.
+6. ✓ Prototype 13 — `release`.
+7. **Still to do**: close the gaps listed in §12 to verify the ACTUAL `ddb-lock-core` implementation, not just a simplified prototype.
 
 ### Revised effort estimate
 
-Adding the tooling friction and explicit prototype ladder: **4–6 weeks** for Phase 1 instead of 3.5–5.5. The "in-place" savings from v2 are partially back on the table until tooling catches up.
+Phase 1 prototype ladder is complete for the simplified shape. Closing §12's gaps adds real work — see the per-item estimates there. Total Phase 1 (prototype + gap-close): **6–10 weeks** (up from 4–6), depending on how much of §12 is strictly required for the refinement proof vs. deferrable.
+
+## 12. Deferred work and required follow-ups
+
+The prototypes in `verus-prototype/` use simplified types (`u64` stand-ins for `Uuid`/`String`/`Instant`) and omit several real features. This section enumerates every gap between prototype and real `ddb-lock-core`, categorizes each by whether it affects the refinement proof's soundness, and records exactly where each must be closed.
+
+**Categories:**
+- **A. Type fidelity** — stand-in types must be replaced by real Rust types. Structural migration; doesn't change the ensures' shape, but unverified until done.
+- **B. Function-level features** — real protocol functions have branches, options, or fast-paths the prototypes omit. Real new verification obligations.
+- **C. Concrete impl proofs** — trait is annotated in prototypes but no impl is proven to satisfy it. `MemStorage` should be provable; `DynamoDbStorage` is axiomatized.
+- **D. Tooling integration** — annotations currently live in `verus-prototype/` standalone files, not in `ddb-lock-core` source. Moving them is a tooling exercise once `cargo verus verify` works.
+- **E. Above the cut** — explicitly not verified (per §1). Listed for completeness.
+
+### A. Type fidelity
+
+All of these are structural migrations from prototype stand-ins to real `ddb-lock-core/src/types.rs` types. Each ensures clause keeps the same shape; we just swap `u64` for the real type. These will be done in **Phase 1.5 (new)**: real-type migration, done AFTER the tooling integration below. Estimated: 1 week.
+
+| Real type | Prototype stand-in | File where real type is defined |
+|---|---|---|
+| `LockKey { partition: String, sort: Option<String> }` | `LockKey { partition: u64, sort: Option<u64> }` | `crates/ddb-lock-core/src/types.rs:4` |
+| `OwnerName(String)` | `u64` | `crates/ddb-lock-core/src/types.rs:27` |
+| `Rvn(Uuid)` | `u64` (with a ghost Set<u64> in prototype 07 for freshness) | `crates/ddb-lock-core/src/types.rs:39` |
+| `StoredLock { …, lease_duration: Duration, data: Option<Vec<u8>>, … }` | `{ …, lease_ms: u64, is_released: bool }` (no `data`) | `crates/ddb-lock-core/src/types.rs:54` |
+| `LockItem { stored, acquired_at: Instant }` | `acquired_at: u64` | `crates/ddb-lock-core/src/types.rs:64` |
+| `StorageError::Unavailable(String)` | unit variant | `crates/ddb-lock-core/src/storage.rs` |
+
+**Known friction for Phase 1.5**: `Vec<u8>` and `Instant` require `vstd::vec` / `vstd::time` treatment. `Uuid` is an external opaque type — must be wrapped with `#[verifier::external_body]`. `String` via `vstd::string::String`.
+
+### B. Function-level features deferred from prototypes
+
+Each of these is a gap in the verified protocol body. Without closing these, the proof covers only a subset of real `ddb-lock-core::protocol` behavior.
+
+#### B1. Stale-detection poll loop in `acquire` [HIGH PRIORITY]
+
+- **Real code**: `crates/ddb-lock-core/src/protocol/acquire.rs:28-104` — `loop { match storage.get(&opts.key)? { … } }` with `observed: Option<(Rvn, Instant)>` state, `clock.sleep(opts.refresh_period)`, `deadline` check.
+- **Prototype coverage**: Prototype 06 validates the loop+match+continue shape on a toy stripped-down caller. Prototype 11 is non-blocking — stale detection entirely absent.
+- **What's missing**: loop invariant relating `observed` state to storage history. Proof that if a stale lock is detected, the subsequent `update_if` correctly steals without violating fencing. Proof that the timeout path leaves storage unchanged.
+- **Where done**: `verus-prototype/14_acquire_blocking.rs` (new), then integrated into `acquire` in Phase 1.6. Estimated: 1–2 weeks for the loop invariant alone.
+- **Soundness impact if deferred**: real `acquire` has two code paths (Case 3 with stale steal vs. Case 3 with poll) that are NOT covered by the prototypes. A bug there could violate V1/V3 on the stale-steal path.
+
+#### B2. `clock.now()` + `Clock::sleep` modeling
+
+- **Real code**: `acquire.rs:25,29` and elsewhere call `clock.now()`; `acquire.rs:103` calls `clock.sleep(opts.refresh_period)`.
+- **Prototype coverage**: prototypes take `now_ns: u64` as a parameter. No sleep modeling.
+- **What's missing**: a Verus `Clock` trait with `spec fn now() -> Instant` monotonic, and `sleep` as an external_body no-op for spec purposes (timing is a liveness concern, not a safety concern — skipping it preserves the safety proof but loses liveness).
+- **Where done**: `verus-prototype/14_acquire_blocking.rs` (alongside B1), and Phase 1.6 for integration. Estimated: 1–2 days.
+- **Soundness impact if deferred**: the loop bound. Without modeling time, we can't prove the loop terminates against a `deadline`. We fall back to `decreases` on an iteration counter as in prototype 06.
+
+#### B3. `LockItem::is_expired(now)` fast-path in heartbeat [MEDIUM PRIORITY]
+
+- **Real code**: `crates/ddb-lock-core/src/protocol/heartbeat.rs:26-28` returns `HeartbeatError::LeaseExpired` if `lock.is_expired(now)` is true, BEFORE touching storage.
+- **Prototype coverage**: Prototype 12 skips this check entirely. Prototype goes straight to `update_if`.
+- **What's missing**: encoding `is_expired` as a Verus function on `LockItem` with `spec fn` semantics. Adding an early-return to the verified body.
+- **Where done**: extend prototype 12 in Phase 1.5, folded into real-type migration. Estimated: 1 day.
+- **Soundness impact if deferred**: the real function has an extra error return path that the proof currently doesn't cover. If the fast-path is removed or weakened, we'd never notice.
+
+#### B4. Data field propagation in heartbeat and release [MEDIUM PRIORITY]
+
+- **Real code**: heartbeat.rs:26-32 has `match &opts.new_data { None => preserve, Some(v) => v.clone() }` tri-state; release.rs similarly.
+- **Prototype coverage**: none.
+- **What's missing**: encode `Option<Option<Vec<u8>>>` tri-state in ensures, prove correct preservation and update.
+- **Where done**: Phase 1.5, as part of real-type migration. Estimated: 1–2 days.
+- **Soundness impact if deferred**: heartbeat could silently drop or corrupt the `data` field and the current proof wouldn't catch it.
+
+#### B5. `AcquireOptions` field coverage
+
+- **Real code**: `AcquireOptions` has `data, replace_data, delete_on_release, lease_duration, acquire_timeout, refresh_period, reentrant, skip_blocking_wait, additional_attrs` fields.
+- **Prototype coverage**: `lease_ms, acquire_timeout_ms` only.
+- **What's missing**: `replace_data` affects Case 2's takeover semantics. `reentrant` is above the cut (client-layer feature, §10 Q1 kept it out of protocol). `additional_attrs` is DynamoDB pass-through, no semantic content for the protocol.
+- **Where done**: Phase 1.5 for the semantic fields; `reentrant`/`additional_attrs` remain above the cut.
+- **Soundness impact if deferred**: `replace_data=true` path is not covered.
+
+#### B6. Fresh-RVN integration [HIGH PRIORITY]
+
+- **Real code**: `build_new()` and `take_over()` in `acquire.rs` call `Rvn::new()` which is `Uuid::v4()`. Every acquire/heartbeat success produces a fresh RVN.
+- **Prototype coverage**: Prototype 07 validates the ghost-Set pattern in isolation. Prototypes 10–13 take `fresh_rvn: u64` as parameter — the caller is RESPONSIBLE for freshness, not the function itself.
+- **What's missing**: Integrate the ghost-Set freshness pattern INTO the verified acquire/heartbeat bodies so they prove "the RVN I just returned is not one ever used before."
+- **Where done**: Phase 1.5. Add a `RvnGen` ghost-tracker field to the trait or thread through protocol functions. Estimated: 2–3 days.
+- **Soundness impact if deferred**: V2 (fresh RVN on acquire/heartbeat) is NOT verified in the prototypes — it's assumed via the caller's contract. If we never integrate, V2 never gets checked. Leslie's `msg_writes_serialized` relies on this for token-monotonicity.
+
+### C. Concrete impl proofs
+
+#### C1. `MemStorage` satisfies `VerifiedLockStorage`
+
+- **Real code**: `crates/ddb-lock-memory/src/storage.rs` — `Arc<Mutex<HashMap<LockKey, StoredLock>>>` with four methods.
+- **Prototype coverage**: Prototype 08's `ToyStorage` is a dummy with `#[verifier::external_body]` methods. No actual impl verified.
+- **What's missing**: Annotate real `MemStorage` to implement `VerifiedLockStorage` with a proof that each method's body satisfies the trait ensures. `AtomicInvariant` or similar machinery for the interior mutability.
+- **Where done**: **Phase 1.7 (new)**: MemStorage verification. Estimated: 1–2 weeks.
+- **Soundness impact if deferred**: Trait specs are UNVERIFIED axioms. A MemStorage bug would silently break the refinement chain.
+
+#### C2. `DynamoDbStorage` axiomatized as `#[verifier::external_body]`
+
+- **Real code**: `crates/ddb-lock-dynamodb/src/storage.rs` — wraps AWS SDK.
+- **Prototype coverage**: none.
+- **What's missing**: add `#[verifier::external_body]` wrapper with a trust comment explaining that DynamoDB's documented conditional-write semantics satisfy the trait ensures.
+- **Where done**: Phase 1.7 alongside C1. Estimated: hours.
+- **Soundness impact if deferred**: we trust AWS DynamoDB's docs — explicit axiom makes this visible.
+
+### D. Tooling integration
+
+#### D1. Move annotations from `verus-prototype/` into `ddb-lock-core` [CRITICAL]
+
+- **Current state**: Annotations live as parallel Verus files mirroring the real code. The REAL `ddb-lock-core` is unverified.
+- **What's missing**: Move the Verus-annotated functions INTO `ddb-lock-core/src/storage.rs` and `crates/ddb-lock-core/src/protocol/{acquire,heartbeat,release}.rs` under `verus! { }` blocks, gated by `#[cfg(feature = "verus")]`.
+- **Blocker**: `cargo verus verify` crashes on vstd version mismatch (see §11). Workarounds: (a) fix vstd version skew by building vstd from local verus source, (b) invoke `verus` manually on each file with `--extern vstd=...`, (c) switch to a different integration path.
+- **Where done**: **Phase 1.8 (new)**: tooling integration. Blocks all other Phase 1.5/1.6/1.7 work since they need this to run. Estimated: 3–7 days depending on which workaround succeeds.
+- **Soundness impact if deferred**: **the current prototypes do NOT verify `ddb-lock-core`.** They verify *a textual mirror* of it. Until D1 is done, the refinement proof rests on a manual review that the Verus code matches the Rust code — which is essentially what the v1 plan's "port" did. The in-place promise from v2 is not realized until D1.
+
+#### D2. `verus -V emit-lean` smoke test
+
+- **Current state**: `emit-lean` was demonstrated on prototype 05. Not yet done on prototypes 10–13.
+- **Where done**: Phase 1.9 (new): emit Lean artifacts for all of 11/12/13 (or the in-place versions), commit them as `lean-bridge/generated/*.lean`. Estimated: 1 day.
+
+### E. Above the cut (intentionally deferred — not required for the refinement proof)
+
+These are NOT gaps to close for the bridge proof per §1. Listed so nothing is forgotten:
+
+- Threaded `LockClient`, background heartbeat thread, session monitor, `OwnedLock::on_danger` callbacks (`ddb-lock-client` crate).
+- Reentrant acquire with refcount in `HeldLocks` (client layer, F3 fix).
+- `Arc<LockClient>` ownership model + Drop semantics (client layer).
+- Two traits `LockStorage` (real) + `VerifiedLockStorage` (Verus) — we chose to keep them separate per §10 Q1; the threaded layer uses the former.
+
+### Revised Phase 1 phase layout
+
+| Sub-phase | Scope | Depends on | Est. |
+|---|---|---|---|
+| Phase 1.1–1.4 | ✓ Prototypes 08–13 as-is | — | done |
+| **Phase 1.5** | Real-type migration (A, B3, B4, B5, B6) | D1 | 1–2 weeks |
+| **Phase 1.6** | Stale-detection loop in `acquire` (B1, B2) | D1, 1.5 | 1–2 weeks |
+| **Phase 1.7** | Concrete impl proofs (C1, C2) | D1, 1.5 | 1–2 weeks |
+| **Phase 1.8** | Tooling integration (D1) | — | 3–7 days (**BLOCKER**) |
+| **Phase 1.9** | `emit-lean` for Lean-bridge inputs (D2) | 1.5, 1.6, 1.7 | 1 day |
+| Phase 2+ | Lean-side refinement proof (unchanged from §6) | 1.9 | 3–5 weeks |
+
+**Total Phase 1**: ~6–10 weeks. Phase 1.8 (tooling) is the critical blocker — everything else waits on it.
+
+### Priority before moving to Phase 2
+
+The user's directive is: verify the ACTUAL implementation, no deferred simplifications. Concretely this means **Phase 1.5 + Phase 1.6 + Phase 1.7 + Phase 1.8 must all land** before any Lean-side refinement work that claims to prove `ddb-lock-rs` correct. Skipping any of them means the bridge proof proves a simplified Rust variant, not `ddb-lock-core` itself.
