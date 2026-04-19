@@ -158,6 +158,17 @@ axiom acquire_contract
     --              item.stored.is_released = false.
     --   * Ok case: RVN freshness (!old(gen).used.contains(rvn) ∧ used.contains(rvn)).
     --   * All cases: old(gen).used ⊆ gen.used.
+    --   * Frame clause (added 2026-04-19, stretch goal 4 per §12 D3):
+    --     non-target keys unchanged. Derived from the trait
+    --     `put_if_absent` / `update_if` `Ok` ensures in
+    --     `ddb-lock-core-verify/src/storage.rs:168-171` and `:190-193`
+    --     (the `forall |k| ... k == item.key ∨ (old.dom(k) ∧ self[k] = old[k])`
+    --     clauses). The Err branches either leave storage unchanged
+    --     (trait `Err(_) => post = pre`) or never fire (put_if_absent's
+    --     `ConditionalCheckFailed` keeps storage equal per the trait);
+    --     in the `AcquireError::NotAvailable` case of `acquire.rs:151`,
+    --     no storage mutation happens. So in every branch, non-target
+    --     keys are preserved.
     (match r with
       | .err => post.items = pre.items
       | .ok item =>
@@ -168,7 +179,24 @@ axiom acquire_contract
           item.stored.isReleased = false ∧
           item.acquiredAt = now ∧
           ¬ pre.usedRvns item.stored.rvn ∧
-          post.usedRvns item.stored.rvn) ∧
+          post.usedRvns item.stored.rvn ∧
+          -- Pre-state CAS witness (added 2026-04-19, stretch goal 4 per §12 D3):
+          -- `acquire` succeeds only if the pre-state at the target key is
+          -- either absent (Case 1 via `put_if_absent`) or soft-released
+          -- (Case 2 via `update_if` after the Rust-level `is_released`
+          -- runtime check). Derived from `acquire.rs:121,136` (the
+          -- `Ok(None)` and `Ok(Some(existing)) if existing.is_released`
+          -- match arms) plus the trait's `put_if_absent` Ok ensures
+          -- `!old(self).dom().contains(item.key)` (storage.rs:165) and
+          -- `update_if` Ok ensures `old(self).dom().contains(new.key)`
+          -- (storage.rs:185). The `Ok(Some(_))` active-lock arm (acquire.rs:151)
+          -- returns `Err`, so it cannot reach this branch.
+          (pre.items item.stored.key = none ∨
+           ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true)) ∧
+    -- Frame clause: non-target keys preserved. For `.err` this is
+    -- implied by `post.items = pre.items` above; we restate it so the
+    -- refinement proof has a uniform handle on frame regardless of result.
+    (∀ k, k ≠ opts.key → post.items k = pre.items k) ∧
     (∀ x, pre.usedRvns x → post.usedRvns x)
 
 /-! ## `heartbeat` contract

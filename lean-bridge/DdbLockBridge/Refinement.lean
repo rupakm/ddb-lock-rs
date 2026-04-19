@@ -43,15 +43,27 @@ The Leslie trace is the transitive closure of the per-action transition
 relation `(msgLeaseSpec n).toSpec.next`; Leslie's proof infrastructure
 uses `Star` for this (see `Leslie.Refinement`). -/
 
-/-- Statement of the acquire refinement obligation. -/
+/-- Statement of the acquire refinement obligation.
+
+    **Bridge hypothesis `hBridge`** (added 2026-04-19 alongside the proof):
+    in the `.ok item` case, the fresh RVN's `Nat` image equals the Leslie
+    pre-state `nextToken`. This is NOT a Rust-trait ensures clause; it is
+    the refinement-layer invariant that links the Rust-side RVN generator
+    to the Leslie abstract token counter. It will be carried as a trace
+    invariant alongside `SimRelV2` in the top-level induction: every
+    successful `acquire_nonblock` bumps both the Rust RVN generator's
+    "next" pointer and `mPost.nextToken` by one, keeping them synchronized.
+    Phase 3 grounds this via a concrete `RvnGen` that issues monotonic
+    tokens + a `rvnToNat` bijection. For Phase 2 we thread it as a
+    hypothesis at each call site. -/
 theorem acquire_refines
     {n : Nat} (hn : n ≥ 1)
     (rPre rPost : RustState) (owner : OwnerName) (now : Instant)
     (opts : AcquireOptions) (result : AcquireResult)
     (mPre : MsgLeaseState n)
-    (_hSim : SimRelV2 hn rPre mPre)
+    (hSim : SimRelV2 hn rPre mPre)
     -- Contract body: the hypothesis form available inside `RustStep.acquire`.
-    (_hCall :
+    (hContract :
       (match result with
         | .err => rPost.items = rPre.items
         | .ok item =>
@@ -62,27 +74,202 @@ theorem acquire_refines
             item.stored.isReleased = false ∧
             item.acquiredAt = now ∧
             ¬ rPre.usedRvns item.stored.rvn ∧
-            rPost.usedRvns item.stored.rvn) ∧
-      (∀ x, rPre.usedRvns x → rPost.usedRvns x)) :
+            rPost.usedRvns item.stored.rvn ∧
+            (rPre.items item.stored.key = none ∨
+             ∃ sl, rPre.items item.stored.key = some sl ∧ sl.isReleased = true)) ∧
+      (∀ k, k ≠ opts.key → rPost.items k = rPre.items k) ∧
+      (∀ x, rPre.usedRvns x → rPost.usedRvns x))
+    -- Bridge hypothesis: fresh RVN matches Leslie nextToken. See docstring.
+    -- Phrased as an implication (rather than a `match`) so the rewrite
+    -- tactic on `result` inside the proof does not hit a
+    -- motive-type-correctness snag.
+    (hBridge :
+      ∀ item, result = AcquireResult.ok item →
+        rvnToNat item.stored.rvn = mPre.nextToken) :
     ∃ (mPost : MsgLeaseState n),
       Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
-  -- TODO(Phase 2 continuation):
-  --   case-split on `result`:
-  --   * `.err` — `rPost = rPre` from `acquire_contract`'s err branch;
-  --     return `mPost = mPre` and use `Star.refl` + reuse `hSim`.
-  --   * `.ok item` — fire the three Leslie actions
-  --     `sendAcquireReq (ownerToFinN n hn owner)`,
-  --     `processAcquire (ownerToFinN n hn owner)`,
-  --     `recvAcquireResp (ownerToFinN n hn owner) (rvnToNat item.stored.rvn)`
-  --     as three `Star.step`s, and rebuild `SimRelV2` on the resulting state.
-  --     The `processAcquire` gate needs either `lockHolder = none` (Case 1:
-  --     `put_if_absent_ok`) or `leaseActive = false` (Case 2: stealing a
-  --     stale/released row), both of which are witnessed by the Rust
-  --     contract's pre-state observation `storage.get(&opts.key)`.
-  --
-  -- This proof is Phase 2 continuation work — bridge-plan.md §6
-  -- Obligation 1. Not in Phase 2 *skeleton* scope.
-  sorry
+  -- Unpack hContract into (ensures, frame, rvn-monotone).
+  obtain ⟨hEnsures, hFrame, _hRvnMono⟩ := hContract
+  -- Stutter helper (mirrors `release_refines`): if `rPost.items primaryKey =
+  -- rPre.items primaryKey` then `SimRelV2` transfers from `rPre` to `rPost`
+  -- at the unchanged abstract state `mPre`.
+  have stutter : ∀ (_h : rPost.items primaryKey = rPre.items primaryKey),
+      SimRelV2 hn rPost mPre := by
+    intro hItemsPrimary
+    have hHolder : rustHolder rPost = rustHolder rPre := by
+      unfold rustHolder
+      rw [hItemsPrimary]
+    refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_⟩
+    · rw [hHolder]; exact hSim.holder_eq
+    · intro sl hSl; rw [hHolder] at hSl; exact hSim.token_eq sl hSl
+    · rw [hHolder]; exact hSim.leaseActive_eq
+    · intro sl hSl; rw [hHolder] at hSl; exact hSim.nextToken_coherence sl hSl
+  -- Case-split on the result.
+  cases hr : result with
+  | err =>
+    -- `hEnsures : rPost.items = rPre.items`.
+    rw [hr] at hEnsures
+    refine ⟨mPre, Star.refl, ?_⟩
+    apply stutter
+    rw [hEnsures]
+  | ok item =>
+    rw [hr] at hEnsures
+    obtain ⟨_hDom, hPostEntry, hKeyOpts, hOwner, hReleasedFalse, _hAcqAt,
+            _hRvnFresh, _hRvnUsedPost, hPreState⟩ := hEnsures
+    -- Apply `hBridge` to get `rvnToNat item.stored.rvn = mPre.nextToken`.
+    have hBridgeApp : rvnToNat item.stored.rvn = mPre.nextToken := hBridge item hr
+    -- Sub-case on whether `item.stored.key = primaryKey` (equivalent to
+    -- `opts.key = primaryKey` via `hKeyOpts`).
+    by_cases hKey : item.stored.key = primaryKey
+    · -- Primary-key acquire. Fire the three-step Leslie sub-trace.
+      -- `rustHolder rPre = none` because the pre-state at the primary key
+      -- is either absent (Case 1) or has `isReleased = true` (Case 2).
+      have hRustPre : rustHolder rPre = none := by
+        unfold rustHolder
+        rw [← hKey]
+        cases hPreState with
+        | inl hNone => rw [hNone]
+        | inr hSome =>
+          obtain ⟨sl, hslEq, hslReleased⟩ := hSome
+          rw [hslEq]
+          simp [hslReleased]
+      -- `rustHolder rPost = some item.stored` since `rPost.items primaryKey =
+      -- some item.stored` with `isReleased = false`.
+      have hRustPost : rustHolder rPost = some item.stored := by
+        unfold rustHolder
+        rw [← hKey] at *
+        rw [hPostEntry]
+        simp [hReleasedFalse]
+      -- Leslie principal + token.
+      let p : Fin n := ownerToFinN n hn item.stored.owner
+      let token : Nat := rvnToNat item.stored.rvn
+      -- Derive SimRelV2 properties from `hRustPre = none`.
+      have hHolderPre : mPre.lockHolder = none := by
+        have := hSim.holder_eq
+        rw [hRustPre] at this
+        exact this
+      have hLeaseActivePre : mPre.leaseActive = false := by
+        have := hSim.leaseActive_eq
+        rw [hRustPre] at this
+        simpa using this
+      -- `hBridgeApp : token = mPre.nextToken`.
+      have hTokenEq : token = mPre.nextToken := hBridgeApp
+      -- Build the three intermediate abstract states.
+      let m1 : MsgLeaseState n :=
+        { mPre with network := mPre.network ++ [Msg.acquireReq p] }
+      let m2 : MsgLeaseState n :=
+        { m1 with
+          lockHolder := some p
+          leaseActive := true
+          nextToken := m1.nextToken + 1
+          network := (m1.network.erase (Msg.acquireReq p)).filter
+            (fun m => match m with
+              | .acquireResp q _ => decide (q ≠ p)
+              | .heartbeatResp q _ => decide (q ≠ p)
+              | _ => true) ++
+            [Msg.acquireResp p m1.nextToken] }
+      let m3 : MsgLeaseState n :=
+        { m2 with
+          myToken := fun q => if q = p then token else m2.myToken q
+          writeSeq := fun q => if q = p then 0 else m2.writeSeq q
+          believesLeader := fun q =>
+            if q = p then true else m2.believesLeader q
+          network := (m2.network.erase (Msg.acquireResp p token)).filter
+            (fun m => match m with
+              | .writeResp q _ _ => decide (q ≠ p)
+              | .releaseResp q _ => decide (q ≠ p)
+              | _ => true) }
+      -- Build the three step witnesses.
+      have hStep1 : (msgLeaseSpec n).toSpec.next mPre m1 := by
+        refine ⟨MsgLeaseAction.sendAcquireReq p, trivial, ?_⟩
+        rfl
+      have hStep2 : (msgLeaseSpec n).toSpec.next m1 m2 := by
+        refine ⟨MsgLeaseAction.processAcquire p, ?_, ?_⟩
+        · -- Gate: acquireReq in network ∧ (lockHolder = none ∨ leaseActive = false).
+          refine ⟨?_, ?_⟩
+          · show Msg.acquireReq p ∈ mPre.network ++ [Msg.acquireReq p]
+            exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+          · left
+            -- m1.lockHolder = mPre.lockHolder = none.
+            show m1.lockHolder = none
+            exact hHolderPre
+        · rfl
+      -- After processAcquire, m2.network contains `acquireResp p m1.nextToken`.
+      -- `m1.nextToken = mPre.nextToken = token` (via hTokenEq).
+      have hStep3 : (msgLeaseSpec n).toSpec.next m2 m3 := by
+        refine ⟨MsgLeaseAction.recvAcquireResp p token, ?_, ?_⟩
+        · -- Gate: acquireResp p token ∈ m2.network.
+          -- m2.network = (m1.network.erase acquireReq).filter (...) ++ [acquireResp p m1.nextToken]
+          -- `m1.nextToken = mPre.nextToken = token`.
+          show Msg.acquireResp p token ∈ m2.network
+          have hm2_net : m2.network =
+              (m1.network.erase (Msg.acquireReq p)).filter
+                (fun m => match m with
+                  | .acquireResp q _ => decide (q ≠ p)
+                  | .heartbeatResp q _ => decide (q ≠ p)
+                  | _ => true) ++
+              [Msg.acquireResp p m1.nextToken] := rfl
+          rw [hm2_net]
+          have hm1_nt : m1.nextToken = mPre.nextToken := rfl
+          rw [hm1_nt]
+          rw [← hTokenEq]
+          exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+        · -- Transition: m3 = m2 updated with myToken/writeSeq/believesLeader/network.
+          rfl
+      refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
+      -- Rebuild `SimRelV2` on (rPost, m3).
+      refine ⟨?_, ?_, ?_, ?_, ?_⟩
+      · -- network_clean: m3.network = [].
+        -- m1.network = mPre.network ++ [acquireReq p] = [acquireReq p] (by network_clean).
+        -- m1.network.erase acquireReq = [].
+        -- m2.network = [].filter(...) ++ [acquireResp p m1.nextToken]
+        --            = [acquireResp p m1.nextToken].
+        -- m2.network.erase (acquireResp p token) = [] (since m1.nextToken = token).
+        -- m3.network = [].filter(...) = [].
+        have hm1_net : m1.network = mPre.network ++ [Msg.acquireReq p] := rfl
+        have hm1_erase : m1.network.erase (Msg.acquireReq p) = [] := by
+          rw [hm1_net, hSim.network_clean, List.nil_append]
+          simp
+        show (m2.network.erase (Msg.acquireResp p token)).filter _ = []
+        have hm2_net : m2.network =
+            (m1.network.erase (Msg.acquireReq p)).filter
+              (fun m => match m with
+                | .acquireResp q _ => decide (q ≠ p)
+                | .heartbeatResp q _ => decide (q ≠ p)
+                | _ => true) ++
+            [Msg.acquireResp p m1.nextToken] := rfl
+        rw [hm2_net, hm1_erase]
+        simp
+        have hm1_nt : m1.nextToken = mPre.nextToken := rfl
+        rw [hm1_nt, ← hTokenEq]
+        simp
+      · -- holder_eq: m3.lockHolder = some p matches rustHolder rPost = some item.stored.
+        rw [hRustPost]
+      · -- token_eq: for the current holder sl (= item.stored), m3.myToken p = rvnToNat sl.rvn.
+        intro sl hSl
+        rw [hRustPost] at hSl
+        cases hSl
+        show (if ownerToFinN n hn item.stored.owner = p then token
+              else m2.myToken (ownerToFinN n hn item.stored.owner))
+             = rvnToNat item.stored.rvn
+        simp [p, token]
+      · -- leaseActive_eq: m3.leaseActive = true matches rustHolder rPost = some _.
+        rw [hRustPost]
+      · -- nextToken_coherence: rvnToNat item.stored.rvn + 1 = m3.nextToken.
+        intro sl hSl
+        rw [hRustPost] at hSl
+        cases hSl
+        show rvnToNat item.stored.rvn + 1 = mPre.nextToken + 1
+        rw [hBridgeApp]
+    · -- Non-primary-key acquire: the frame clause gives
+      -- `rPost.items primaryKey = rPre.items primaryKey`, so this is a
+      -- Leslie stutter.
+      refine ⟨mPre, Star.refl, ?_⟩
+      apply stutter
+      -- `item.stored.key = opts.key ≠ primaryKey` from `hKeyOpts` and `hKey`.
+      have hOptsNePrim : opts.key ≠ primaryKey := by
+        rw [← hKeyOpts]; exact hKey
+      exact hFrame primaryKey (fun h => hOptsNePrim h.symm)
 
 /-! ## Obligation 2: `heartbeat_refines`
 
@@ -418,7 +605,10 @@ inductive RustStep : RustState → RustState → Prop where
               item.stored.isReleased = false ∧
               item.acquiredAt = now ∧
               ¬ pre.usedRvns item.stored.rvn ∧
-              post.usedRvns item.stored.rvn) ∧
+              post.usedRvns item.stored.rvn ∧
+              (pre.items item.stored.key = none ∨
+               ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true)) ∧
+        (∀ k, k ≠ opts.key → post.items k = pre.items k) ∧
         (∀ x, pre.usedRvns x → post.usedRvns x)) :
       RustStep pre post
   | heartbeat
