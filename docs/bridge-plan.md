@@ -6,8 +6,9 @@
 
 **Revision history.**
 - v1 (commit `2b62390`): proposed porting `ddb-lock-core::protocol` to a parallel `ddb-lock-core-verus/` crate with a `state_machine!` wrapper for storage.
-- v2 (commit `3b17970`): discarded the port. Verify `ddb-lock-core` **in place** with Verus annotations on the existing trait and protocol functions. Also committed a 7-part prototype (`verus-prototype/`) validating the trait-annotation pattern.
-- **v3 (this revision)**: restores the Lean-direct VC-proof escape hatch that v2 accidentally dropped. Adds a tiered architecture (§5) where Tier 1 trusts Z3 on most VCs, Tier 2 proves individual stubborn VCs in Lean using mathlib + `VerusMap`/`VerusSeq` abstractions, Tier 3 replaces Z3 entirely. Escape-hatch viability verified by running `verus -V emit-lean` on `verus-prototype/05_storage_skeleton.rs` and confirming that `GeneratedStandalone.lean` (function contracts) and `GeneratedVCs.lean` (per-SMT-query VCs) are emitted as Lean theorems with `by sorry` — concrete, mathlib-approachable Lean, even for trait-generic callers.
+- v2 (commit `3b17970`): discarded the port. Verify `ddb-lock-core` **in place** with Verus annotations on the existing trait and protocol functions. Committed a 7-part prototype (`verus-prototype/`) validating the trait-annotation pattern.
+- v3 (commit `217976e`): restored the Lean-direct VC-proof escape hatch that v2 accidentally dropped. Tiered architecture (§5).
+- **v3.1 (this revision)**: cleanup pass. §4 code sketch matches the trait-annotation shape (was stale state-machine-wrapper code). §6 diagram shows both Tier 1 and Tier 2/3 paths. §8 drops the stale vir_to_lean-coverage risk (resolved by prototype). §10 moves resolved questions (`vir_to_lean` generics, state-machine wrapper, loop+match, UUID freshness) to a "resolved" subsection with prototype citations. Only `&self`-vs-`&mut self` remains open. §11 added: concrete day-1 actions for Phase 1.
 
 ## 1. Where to cut the Rust implementation
 
@@ -122,31 +123,56 @@ What MUST hold for `MsgLeaseLock::msg_writes_serialized` to transfer:
 
 ## 4. Verification conditions — specifically, as Verus `ensures`
 
+Annotate the existing `protocol::acquire` function in place (no port, no wrapper state machine):
+
 ```rust
-fn acquire_verus(pre: LockStorageMachine::State, owner: OwnerName, opts: AcquireOptions)
-    -> (post: LockStorageMachine::State, result: Result<LockItem, AcquireError>)
-    requires opts.wf(), pre.storage_wf(),
-    ensures
-        post.storage_wf(),
-        // V1: state change iff success, and only through a valid transition
-        result.is_ok() ==> (exists|tr: LockStorageMachine::Step|
-            tr.applies(pre, post)
-              && (tr.is_put_if_absent_ok() || tr.is_update_if_ok())),
-        // V3: returned handle matches post-storage
-        forall|item| result === Ok(item)
-            ==> post.items.dom().contains(item.key())
-              && post.items[item.key()] === item.stored,
-        // V2: fresh RVN on reacquire
-        forall|item| result === Ok(item) && pre.items.dom().contains(item.key())
-            ==> item.stored.rvn !== pre.items[item.key()].rvn,
-        // V6: no state change on error
-        result.is_err() ==> post === pre,
-{
-    // Port of ddb-lock-core/src/protocol/acquire.rs
+verus! {
+    fn acquire<S: LockStorage, C: Clock>(
+        storage: &mut S,
+        clock: &C,
+        owner: &OwnerName,
+        opts: &AcquireOptions,
+    ) -> (result: Result<LockItem, AcquireError>)
+        requires opts.wf(),
+        ensures
+            // V6: on error, no state change.
+            result.is_err() ==>
+                storage.ghost_items() == old(storage).ghost_items(),
+
+            // V3: on success, returned handle matches post-storage.
+            match result {
+                Ok(item) => storage.ghost_items().dom().contains(item.key())
+                         && storage.ghost_items()[item.key()] == item.stored,
+                Err(_) => true,
+            },
+
+            // V1: on success, the state change came through a conditional
+            // write — either insertion at an empty key (put_if_absent) or
+            // replacement of a stale/released row (update_if). The trait
+            // `ensures` from §2 guarantee atomicity; this clause just
+            // asserts the post-state contains the new item.
+            match result {
+                Ok(item) => storage.ghost_items()[item.key()] == item.stored,
+                Err(_) => true,
+            },
+
+            // V2 (fresh RVN) is handled via the Uuid::new_v4 axiom pattern
+            // from verus-prototype/07_fresh_rvn.rs — a ghost Set<Rvn>
+            // threaded through the trait-impl or a module-level RvnGen.
+            // Not a per-call ensures clause; it's an ambient invariant
+            // expressed as a precondition on the RvnGen argument + an
+            // ensures that the returned item.rvn is fresh w.r.t. that set.
+    {
+        // The existing ddb-lock-core::protocol::acquire body, unchanged.
+        // Verus verifies it against the above ensures using the
+        // LockStorage trait specs from §2.
+    }
 }
 ```
 
-Analogous `ensures` for `heartbeat_verus` (with V4) and `release_verus` (with V5). These are exactly the clauses Verus hands to Z3 to discharge.
+Analogous `ensures` for `heartbeat` (V4) and `release` (V5). The actual clauses will be wordier in context — especially for the "state change implies a specific CAS" disjunction — but the shape is: `result.is_err() ==> no state change` + `result.is_ok() ==> specific post-state properties`.
+
+See `verus-prototype/05_storage_skeleton.rs` for a working mini-version of this pattern on a toy acquire.
 
 ## 5. How we extract VCs — tiered architecture
 
@@ -193,23 +219,36 @@ Store emitted files under `lean-bridge/generated/` and commit them. Regenerate b
 
 ### Structure
 
+Two parallel flows on the Rust/Verus side, one per tier from §5, both converging at `VerusContracts.lean`. The Lean side is tier-independent.
+
 ```
-Lean proof                  |  Rust/Verus side
-────────────────────────────┼─────────────────────────
-msg_writes_serialized       |  (abstract, no code)
-       ↓ consumes           |
-SimRel_v2 ∷ LockStorageMachine.State → MsgLeaseState
-       ↓ proves SimRel_v2
-         preserved by each
-         Rust transition    |
-                            |   ensures clauses on acquire/heartbeat/release
-                            |         ↓ discharged by
-                            |   Verus + Z3
-                            |         ↓ lowered by vir_to_lean
-                            |   GeneratedVCs.lean
-                            |         ↓ axiomatized into
-Verus-contract axioms  ─────┘
-(acquire_contract, heartbeat_contract, release_contract)
+                               ┌── Tier 1 (default): trust Z3
+                               │         ↓
+                               │    Hand-axiomatize ensures as
+                               │    Lean axioms in VerusContracts.lean
+                               │
+ddb-lock-core::protocol        │── Tier 2: Z3 stuck on some VC
+(acquire/heartbeat/release)    │         ↓
++ verus annotations            │    verus -V emit-lean=out/
+         ↓                     │         ↓
+    verus verify ──────────────┤    out/GeneratedStandalone.lean  (contracts)
+                               │    out/GeneratedVCs.lean         (AIR VCs)
+                               │         ↓
+                               │    Prove stubborn VC(s) in Lean
+                               │    using VerusMap / mathlib; derive
+                               │    the contract in VerusContracts.lean
+                               │
+                               └── Tier 3: prove every VC in Lean
+
+         VerusContracts.lean (acquire_contract, heartbeat_contract, release_contract)
+                  ↓ consumed by
+         lean-bridge/SimRel.lean  —  SimRel_v2 : RustState → MsgLeaseState
+                  ↓ used in
+         lean-bridge/Refinement.lean  —  Obligations 1–3 (per-call simulation)
+                  ↓ invokes
+         MsgLeaseLock.msg_writes_serialized  (Leslie safety theorem)
+                  ↓ transferred to
+         ddb_lock_rs_writes_serialized  (top theorem)
 ```
 
 ### Simulation relation
@@ -282,10 +321,10 @@ theorem ddb_lock_rs_writes_serialized :
 
 ## 8. Key risks
 
-- **`Rvn::new()` uniqueness.** Uses `Uuid::v4()` (cryptographic strength) but not provably unique. Axiomatize: `Rvn::new()` returns a value not in any trace-reachable set.
-- **Storage atomicity.** Modeling DynamoDB conditional writes as atomic matches reality but is an axiom at the bridge level.
+- **`Rvn::new()` uniqueness.** Uses `Uuid::v4()` (cryptographic strength) but not provably unique. Axiomatize: `Rvn::new()` returns a value not in any trace-reachable set. Pattern validated in `verus-prototype/07_fresh_rvn.rs`.
+- **Storage atomicity.** Modeling DynamoDB conditional writes as atomic matches reality but is an axiom at the bridge level (`DynamoDbStorage` marked `#[verifier::external_body]`).
 - **Clock skew.** `SystemClock` is per-process monotonic, not cross-node. `MsgLeaseLock` doesn't assume synchronized clocks. Should carry through, but worth verifying on edge cases.
-- **`vir_to_lean` coverage.** The package handles pre-poly VIR-SST (post-monomorphization). `ddb-lock-core` uses generics heavily (`<S: LockStorage, C: Clock>`). We need monomorphization to resolve cleanly; `e2e-demo` used concrete types. **Risk: the port to Verus may need to pick concrete S and C, rather than leave them generic.** This should be de-risked before Phase 1 by running `vir_to_lean` on a small generic example.
+- **`&self` vs `&mut self` on `LockStorage`.** Real Rust uses `&self` with interior mutability; Verus wants `&mut self` on mutating methods. See §10 for three candidate resolutions, all requiring prototype work.
 
 ## 9. Relationship to the async-leaselock TODO
 
@@ -293,19 +332,32 @@ The three non-local gates in `MsgLeaseLock` (`processHeartbeat` × 2, `recvRelea
 
 ## 10. Open questions before Phase 1
 
-Resolved from v1:
-- ~~`vir_to_lean` trait-generic handling~~ → moot, we skip `vir_to_lean` and hand-axiomatize.
-- ~~State-machine wrapper for storage~~ → replaced with trait-annotation pattern.
+### Resolved
 
-Still open:
-1. **`&self` vs `&mut self` on trait methods.** v2 uses `&mut self` on mutating methods. Real-world `LockStorage` impls use `&self` with interior mutability (`Arc<Mutex<...>>` in `MemStorage`, async DynamoDB client in `DynamoDbStorage`). Changing the trait to `&mut self` breaks the client-layer usage (`&Arc<LockClient>` holds `Arc<S: LockStorage>` that doesn't support `&mut` extraction).
+- ~~`vir_to_lean` trait-generic handling~~ → works fine for VC / contract emission (the generic-opacity issue only applied to state-machine emission, which we don't use). Verified by running `verus -V emit-lean` on `verus-prototype/05_storage_skeleton.rs`.
+- ~~State-machine wrapper for storage~~ → replaced with trait-annotation pattern. Verified by `verus-prototype/04_map_state.rs` and `05_storage_skeleton.rs`.
+- ~~`loop { match ... { continue; } }` in `acquire`~~ → verifies cleanly with explicit `decreases` on a bounded counter. Verified by `verus-prototype/06_loop_pattern.rs`.
+- ~~`Uuid::new_v4()` axiomatization~~ → ghost `Set<u64>` + `#[verifier::external_body]` generator with `ensures` the returned value is fresh. Verified by `verus-prototype/07_fresh_rvn.rs`.
+- ~~Lean-direct VC-proof escape hatch~~ → emitted as `GeneratedStandalone.lean` (contracts) and `GeneratedVCs.lean` (per-SMT-query). Proveable using mathlib + `VerusMap`/`VerusSeq` Lean backings (§5).
+
+### Still open
+
+1. **`&self` vs `&mut self` on trait methods.** v2+ uses `&mut self` on mutating methods. Real-world `LockStorage` impls use `&self` with interior mutability (`Arc<Mutex<...>>` in `MemStorage`, async DynamoDB client in `DynamoDbStorage`). Changing the trait to `&mut self` breaks the client-layer usage (`&Arc<LockClient>` holds `Arc<S: LockStorage>` which doesn't support `&mut` extraction).
    - **Option A**: keep the real trait `&self`; add a wrapper trait `VerifiedLockStorage: LockStorage` with `&mut self` methods whose proofs delegate. Two traits but one truth.
    - **Option B**: use Verus's `AtomicInvariant` / tokenized-state-machine to let `&self` methods mutate ghost state. More faithful but more Verus machinery.
    - **Option C**: accept the trait API change; update `ddb-lock-client` to thread `&mut` storage through its call paths. Some API churn.
-   - Prototype this FIRST before committing.
+   - **Must be prototyped before Phase 1 starts.** This is the last remaining architectural question.
 
-2. **How does Verus handle `loop { match ... {...}; continue; }` in `acquire`?** The poll loop with `?` early-return is the gnarliest shape in our protocol. Worth an isolated Verus test before committing to annotating the full `acquire`.
+## 11. Next step
 
-3. **`Uuid::new_v4()` axiomatization.** Need `ensures` that returned `Rvn` is globally fresh. Standard ghost-set-of-used-values pattern; need to prototype to confirm Verus handles it.
+Concrete plan for the first day of Phase 1:
 
-These should be answered by the prototype in `verus-prototype/` before Phase 1.
+1. **Settle §10 Q1.** Add `verus-prototype/08_wrapper_trait.rs` implementing Option A: two traits, with a `VerifiedLockStorage` wrapper whose `&mut self` methods delegate to `&self` methods of the real `LockStorage`. Prove a toy impl satisfies both. If it works cleanly, commit to Option A. Otherwise try Option B.
+
+2. **Set up the Cargo feature.** Add `[features] verus = []` to `ddb-lock-core/Cargo.toml`. Confirm `cargo build --features verus` vs `cargo build` both work on an empty `#[cfg(feature = "verus")] verus! { }` block.
+
+3. **Migrate one trait method to Verus.** Start with `LockStorage::get` — the simplest. Add `spec fn ghost_items()` + `ensures` clause. Run `verus verify --features verus`. Should discharge trivially.
+
+4. **Continue through the other three storage methods** over the next 1–2 days.
+
+Then Phase 2 (annotating protocol functions) begins.
