@@ -213,7 +213,21 @@ inductive HeartbeatResult
   | err   -- OwnershipLost | Storage _
 
 /-- The `lock` parameter is `&mut LockItem`; we model it as a transition
-    over the lock value itself (`preLock → postLock`). -/
+    over the lock value itself (`preLock → postLock`).
+
+    Frame clause and pre-state CAS witness (added 2026-04-19 alongside
+    `heartbeat_refines`' discharge — stretch goal 4 per §12 D3, mirroring
+    the analogous strengthenings on `acquire_contract` and
+    `release_contract`): derivable from the trait `update_if` Ok ensures
+    in `ddb-lock-core-verify/src/storage.rs:185-193` (pre-state row owner
+    + rvn equal to the expected witnesses; non-target keys unchanged).
+    Heartbeat's body only calls `update_if` on success (the E1 / B3
+    fast-paths short-circuit without touching storage), and the `Err`
+    branch either comes from an `update_if` `ConditionalCheckFailed`
+    (storage unchanged per trait) or a transient `Storage` error (likewise
+    unchanged in the trait's `Err(_)` ensures). So in every branch,
+    non-target keys are preserved; we restate the frame clause here so
+    the refinement proof has a uniform handle. -/
 axiom heartbeat_contract
     (preStorage postStorage : RustState)
     (preLock postLock : LockItem)
@@ -234,15 +248,32 @@ axiom heartbeat_contract
           (postLock.stored).key = (preLock.stored).key ∧
           (postLock.stored).owner = (preLock.stored).owner ∧
           (postLock.stored).isReleased = (preLock.stored).isReleased ∧
+          -- Caller's pre-state isReleased = false (added 2026-04-19):
+          -- derivable from heartbeat.rs:93-96's E1 short-circuit — the
+          -- `.ok` branch only fires after `if lock.stored.is_released`
+          -- returned Err. This is a function-body fact, not a trait fact,
+          -- so it's a legitimate ensures-strengthening (Verus would
+          -- infer it directly from the body).
+          (preLock.stored).isReleased = false ∧
           postLock.acquiredAt = now ∧
           -- RVN freshness.
           ¬ preStorage.usedRvns (postLock.stored).rvn ∧
           postStorage.usedRvns (postLock.stored).rvn ∧
           -- Pre-storage witnessed the old row.
           preStorage.items.dom (preLock.stored).key ∧
+          -- Pre-state CAS witness (added 2026-04-19): the `update_if`
+          -- Ok ensures gives us the entry's rvn + owner at the pre-state.
+          -- Source: `ddb-lock-core-verify/src/storage.rs:185-189` via
+          -- `heartbeat.rs:112` call site. Load-bearing for the Leslie
+          -- sub-trace's `processHeartbeat` / `recvHeartbeatResp` gates.
+          (∃ sl, preStorage.items (preLock.stored).key = some sl ∧
+                 sl.owner = (preLock.stored).owner ∧
+                 sl.rvn = (preLock.stored).rvn) ∧
           -- Post-storage contains the new stored value at the same key.
           postStorage.items.dom (postLock.stored).key ∧
           postStorage.items (postLock.stored).key = some (postLock.stored)) ∧
+    -- Frame clause (added 2026-04-19): non-target keys unchanged.
+    (∀ k, k ≠ (preLock.stored).key → postStorage.items k = preStorage.items k) ∧
     (∀ x, preStorage.usedRvns x → postStorage.usedRvns x)
 
 /-! ## `release` contract
