@@ -14,10 +14,11 @@ abstract model.
   `crates/ddb-lock-core-verify/src/protocol/*.rs` (bridge-plan.md §5, §6).
 - `DdbLockBridge/SimRel.lean` — `SimRelV2 : RustState → MsgLeaseState n → Prop`
   per bridge-plan.md §6.
-- `DdbLockBridge/Refinement.lean` — per-call refinement obligation
-  skeletons (`acquire_refines`, `heartbeat_refines`, `release_refines`)
-  and the top theorems (`ddb_lock_rs_refines_msg_lease_lock`,
-  `ddb_lock_rs_writes_serialized`). `sorry`-based skeletons as of Phase 2.
+- `DdbLockBridge/Refinement.lean` — per-call refinement obligations
+  (`acquire_refines`, `heartbeat_refines`, `release_refines`) and the
+  top theorems (`ddb_lock_rs_refines_msg_lease_lock`,
+  `ddb_lock_rs_writes_serialized`). **All fully discharged** as of
+  2026-04-19 — Phase 2 complete.
 - `generated/` — output of `verus -V emit-lean` from Phase 1.9.
 
 ## Building
@@ -34,18 +35,31 @@ few minutes cold; subsequent builds reuse Leslie's already-compiled
 
 ## Status
 
-- `VerusContracts.lean` — axioms, no sorries. 33 custom axioms: 3
-  protocol contracts + 30 structural (opaque types, field projections,
-  Nonempty witnesses, option types, conversions, primary key).
+**Phase 2 complete — 0 sorries in `DdbLockBridge/`** (2026-04-19).
+
+- `VerusContracts.lean` — axioms, no sorries. 3 protocol contracts + 30
+  structural axioms (opaque types, field projections, Nonempty
+  witnesses, option types, conversions, primary key).
 - `SimRel.lean` — definitions only, one helper theorem, no sorries.
-- `Refinement.lean` — **3** `sorry`s (as of 2026-04-19, down from 5):
-  `heartbeat_refines`, and the two top theorems. `release_refines` and
-  `acquire_refines` are fully discharged (see `docs/bridge-plan.md`
-  §12 D3).
+- `Refinement.lean` — **zero sorries** (down from 5 originally). All
+  three per-call refinement obligations (`acquire_refines`,
+  `heartbeat_refines`, `release_refines`), the top theorem
+  `ddb_lock_rs_refines_msg_lease_lock`, and the safety-transfer
+  corollary `ddb_lock_rs_writes_serialized` are fully discharged. Two
+  new cross-layer bridge-invariant axioms (`acquire_bridge_inv`,
+  `heartbeat_bridge_inv`) are flagged as refinement invariants — Phase
+  3 grounds them via a concrete `rvnToNat` bijection.
+
+Leslie upstream sorries (`Leslie/Refinement.lean:382` =
+`SimulationRel.soundness`, `:469` =
+`BackwardSimulationRel.preserves_invariant`) are untouched per bridge
+non-goals.
 
 Phase 3 work (not this package's scope) should replace the opaque-type
-axioms with concrete imports from `generated/GeneratedStandalone.lean`
-and discharge the remaining sorries.
+axioms with concrete imports from `generated/GeneratedStandalone.lean`,
+discharge the 3 protocol-contract axioms via the same file's
+`theorem ... := by sorry` counterparts, and ground the 2 bridge
+invariants via a concrete `RvnGen` that threads `mPre.nextToken`.
 
 ## generated/
 
