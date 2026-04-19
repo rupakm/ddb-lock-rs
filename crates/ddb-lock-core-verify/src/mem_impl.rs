@@ -14,38 +14,44 @@
 //! field holds the authoritative abstract view. `ghost_items()` returns
 //! `self.items@` (open spec, so Verus can unfold it at use sites).
 //!
-//! Methods do NOT call `MemStorage` directly from verified bodies. Instead
-//! each method calls a thin `#[verifier::external_body]` shim
-//! (`inner_get`, `inner_put_if_absent`, `inner_update_if`, `inner_delete_if`)
-//! whose ensures clauses relate the Result to the current ghost `items@`.
-//! The outer trait-impl methods — which ARE proven — compose these shims
-//! with ghost-state updates to discharge the full trait ensures.
+//! The trait-impl methods call plain-Rust action helpers (`do_get`,
+//! `do_put_if_absent`, `do_update_if`, `do_delete_if`) defined outside the
+//! `verus! { }` block. Those helpers are ordinary Rust functions with ordinary
+//! bodies that delegate one call each to `MemStorage::*`. Each helper carries
+//! a Verus spec via `assume_specification` (not `external_body` wrappers) —
+//! the spec's ensures relate the Result to `vms.items@`. The trait-impl
+//! methods compose these ensures with ghost-state updates in a `proof {}`
+//! block to discharge the full trait ensures.
 //!
 //! # Trust boundary
 //!
-//! The four `inner_*` shims are the trust surface. Each has a short body that
-//! calls exactly one `MemStorage::*` method. Reviewers audit:
-//!   - `inner_get`'s body is `self.inner.get(real_key).map(...)` — matches
-//!     the HashMap lookup.
-//!   - `inner_put_if_absent`'s body is `self.inner.put_if_absent(real_item)`
-//!     — MemStorage's own body checks `contains_key` then `insert`.
-//!   - Analogously for `update_if`/`delete_if`.
-//! The shim ensures accurately mirror those bodies. This is substantially
+//! The four `assume_specification` ensures-blocks on `do_*` are the trust
+//! surface. Each helper's body is a ~3-line delegation to the corresponding
+//! `MemStorage` method. Reviewers audit:
+//!   - `do_get` ↔ `MemStorage::get` — plain HashMap lookup.
+//!   - `do_put_if_absent` ↔ `MemStorage::put_if_absent` — checks `contains_key`
+//!     then `insert` under a single `Mutex` guard.
+//!   - `do_update_if` ↔ `MemStorage::update_if` — checks RVN+owner then inserts.
+//!   - `do_delete_if` ↔ `MemStorage::delete_if` — checks RVN+owner then removes.
+//! The ensures clauses accurately mirror those bodies. This is substantially
 //! less trust than C2's whole-trait axiom.
 //!
 //! # What's proven vs axiomatized
 //!
-//! Axiomatized (external_body with ensures):
-//!   - `new` — constructs a `VerifiedMemStorage` with empty ghost map; body
-//!     calls `MemStorage::new()`.
-//!   - `inner_get`, `inner_put_if_absent`, `inner_update_if`,
-//!     `inner_delete_if` — one-line delegations to `MemStorage` with
-//!     ensures that describe HashMap behavior w.r.t. our ghost map.
+//! Axiomatized:
+//!   - `MemStorage::new` lifted via `assume_specification` (no postcondition;
+//!     the constructed `MemStorage` is opaque, all reasoning flows through
+//!     the ghost `items` field).
+//!   - `do_get`, `do_put_if_absent`, `do_update_if`, `do_delete_if` lifted
+//!     via `assume_specification` with ensures that describe HashMap behavior
+//!     w.r.t. our ghost map.
 //!
-//! Proven:
+//! Proven (no `external_body` anywhere on `VerifiedMemStorage`):
+//!   - `VerifiedMemStorage::new` — struct constructor with trivial ensures.
 //!   - `VerifiedLockStorage::{get, put_if_absent, update_if, delete_if}` —
-//!     outer trait impl bodies. Verus discharges the trait ensures from the
-//!     shim ensures plus Map::insert / Map::remove axioms.
+//!     trait impl bodies. Verus discharges the trait ensures (including the
+//!     forall-k unchanged-entries clause) from the `do_*` ensures plus
+//!     `Map::insert` / `Map::remove` axioms.
 
 use vstd::prelude::*;
 
@@ -107,13 +113,68 @@ fn real_err_to_verify(e: real::StorageError) -> StorageError {
     }
 }
 
+// Plain-Rust action helpers called from the `VerifiedLockStorage` trait impl
+// below. These run only under `cargo build` / `cargo test`; the verifier sees
+// them via `assume_specification` (further down in the `verus! { }` block)
+// and takes those ensures as axioms. Bodies are short and straight-line:
+// a call to one `MemStorage::*` method plus the type conversions on either
+// side. This is the trusted surface for C1; ~20 lines of audit-by-eye code.
+
+fn do_get(vms: &VerifiedMemStorage, key: &LockKey) -> Result<Option<StoredLock>, StorageError> {
+    let real_key = verify_lock_key_to_real(key);
+    match vms.inner.get(&real_key) {
+        Ok(Some(real_stored)) => Ok(Some(real_stored_to_verify(&real_stored))),
+        Ok(None) => Ok(None),
+        Err(e) => Err(real_err_to_verify(e)),
+    }
+}
+
+fn do_put_if_absent(vms: &VerifiedMemStorage, item: &StoredLock) -> Result<(), StorageError> {
+    let real_item = verify_stored_to_real(item);
+    vms.inner.put_if_absent(&real_item).map_err(real_err_to_verify)
+}
+
+fn do_update_if(
+    vms: &VerifiedMemStorage,
+    expect_rvn: &uuid::Uuid,
+    expect_owner: &String,
+    new: &StoredLock,
+) -> Result<(), StorageError> {
+    let real_rvn = real::Rvn(*expect_rvn);
+    let real_owner = real::OwnerName(expect_owner.clone());
+    let real_new = verify_stored_to_real(new);
+    vms.inner
+        .update_if(&real_rvn, &real_owner, &real_new)
+        .map_err(real_err_to_verify)
+}
+
+fn do_delete_if(
+    vms: &VerifiedMemStorage,
+    key: &LockKey,
+    expect_rvn: &uuid::Uuid,
+    expect_owner: &String,
+) -> Result<(), StorageError> {
+    let real_key = verify_lock_key_to_real(key);
+    let real_rvn = real::Rvn(*expect_rvn);
+    let real_owner = real::OwnerName(expect_owner.clone());
+    vms.inner
+        .delete_if(&real_key, &real_rvn, &real_owner)
+        .map_err(real_err_to_verify)
+}
+
 verus! {
 
 /// Declare `MemStorage` opaque to Verus. Verus never inspects its fields;
-/// all interaction goes through the external_body shims below.
+/// all interaction goes through the `assume_specification` ensures below.
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExMemStorage(MemStorage);
+
+/// Attach a trivial Verus spec to `MemStorage::new()` so `VerifiedMemStorage::new`
+/// can call it without needing its own external_body. No postcondition — the
+/// constructed `MemStorage` is fully opaque to Verus; all reasoning about its
+/// contents flows through the ghost `items@` field of `VerifiedMemStorage`.
+pub assume_specification [MemStorage::new]() -> MemStorage;
 
 /// Verus-proven wrapper around the real `MemStorage`.
 ///
@@ -126,7 +187,10 @@ pub struct VerifiedMemStorage {
 }
 
 impl VerifiedMemStorage {
-    #[verifier::external_body]
+    /// Constructs an empty `VerifiedMemStorage`. This is NOT `external_body`:
+    /// the body is a plain struct constructor plus two primitive calls:
+    /// `MemStorage::new()` (whose spec is via `assume_specification` below)
+    /// and `Ghost(Map::empty())` (ghost-level; no axiom needed).
     pub fn new() -> (r: Self)
         ensures r.ghost_items() == Map::<LockKey, StoredLock>::empty(),
     {
@@ -136,106 +200,83 @@ impl VerifiedMemStorage {
         }
     }
 
-    // ---------- Trusted shims around MemStorage ----------
-    //
-    // Each shim is `external_body` with an ensures clause that captures
-    // what the underlying `MemStorage` method guarantees, expressed in
-    // terms of our ghost `items@` view. The outer trait impl below uses
-    // these ensures to discharge the trait ensures.
-
-    #[verifier::external_body]
-    fn inner_get(&self, key: &LockKey) -> (r: Result<Option<StoredLock>, StorageError>)
-        ensures match r {
-            Ok(Some(item)) => self.items@.dom().contains(*key)
-                           && stored_lock_eq(item, self.items@[*key]),
-            Ok(None) => !self.items@.dom().contains(*key),
-            Err(StorageError::ConditionalCheckFailed) => false,
-            Err(_) => true,
-        },
-    {
-        let real_key = verify_lock_key_to_real(key);
-        match self.inner.get(&real_key) {
-            Ok(Some(real_stored)) => Ok(Some(real_stored_to_verify(&real_stored))),
-            Ok(None) => Ok(None),
-            Err(e) => Err(real_err_to_verify(e)),
-        }
-    }
-
-    /// Shim for `MemStorage::put_if_absent`. The ensures clause describes
-    /// how the post-state of `items@` relates to the pre-state — but since
-    /// this method is `&self` on the wrapper (the real `MemStorage` uses
-    /// interior mutability), we instead return a flag indicating the
-    /// outcome, and have the caller update `items@` explicitly. See the
-    /// outer `put_if_absent` for the composition.
-    ///
-    /// NOTE: the wrapper's trait `put_if_absent` takes `&mut self`, so the
-    /// caller ghost-updates `self.items` after this call. The shim itself
-    /// doesn't mutate `items` (it's `&self`).
-    #[verifier::external_body]
-    fn inner_put_if_absent(&self, item: &StoredLock) -> (r: Result<(), StorageError>)
-        ensures match r {
-            Ok(()) => !self.items@.dom().contains(item.key),
-            Err(StorageError::ConditionalCheckFailed) =>
-                self.items@.dom().contains(item.key),
-            Err(_) => true,
-        },
-    {
-        let real_item = verify_stored_to_real(item);
-        self.inner.put_if_absent(&real_item).map_err(real_err_to_verify)
-    }
-
-    #[verifier::external_body]
-    fn inner_update_if(
-        &self,
-        expect_rvn: &uuid::Uuid,
-        expect_owner: &String,
-        new: &StoredLock,
-    ) -> (r: Result<(), StorageError>)
-        ensures match r {
-            Ok(()) => self.items@.dom().contains(new.key)
-                   && self.items@[new.key].rvn == *expect_rvn
-                   && self.items@[new.key].owner == *expect_owner,
-            Err(StorageError::ConditionalCheckFailed) =>
-                !self.items@.dom().contains(new.key)
-                || self.items@[new.key].rvn != *expect_rvn
-                || self.items@[new.key].owner != *expect_owner,
-            Err(_) => true,
-        },
-    {
-        let real_rvn = real::Rvn(*expect_rvn);
-        let real_owner = real::OwnerName(expect_owner.clone());
-        let real_new = verify_stored_to_real(new);
-        self.inner
-            .update_if(&real_rvn, &real_owner, &real_new)
-            .map_err(real_err_to_verify)
-    }
-
-    #[verifier::external_body]
-    fn inner_delete_if(
-        &self,
-        key: &LockKey,
-        expect_rvn: &uuid::Uuid,
-        expect_owner: &String,
-    ) -> (r: Result<(), StorageError>)
-        ensures match r {
-            Ok(()) => self.items@.dom().contains(*key)
-                   && self.items@[*key].rvn == *expect_rvn
-                   && self.items@[*key].owner == *expect_owner,
-            Err(StorageError::ConditionalCheckFailed) =>
-                !self.items@.dom().contains(*key)
-                || self.items@[*key].rvn != *expect_rvn
-                || self.items@[*key].owner != *expect_owner,
-            Err(_) => true,
-        },
-    {
-        let real_key = verify_lock_key_to_real(key);
-        let real_rvn = real::Rvn(*expect_rvn);
-        let real_owner = real::OwnerName(expect_owner.clone());
-        self.inner
-            .delete_if(&real_key, &real_rvn, &real_owner)
-            .map_err(real_err_to_verify)
-    }
 }
+
+// ---------- Trusted specs on the plain-Rust `do_*` helpers ----------
+//
+// Each `assume_specification` attaches an ensures clause to the plain-Rust
+// helper. The helpers' BODIES are never inspected by Verus — we trust them
+// because each is a ~3-line delegation to `MemStorage::*`. The ensures
+// clauses describe the post-state in terms of `vms.items@`, our ghost view.
+//
+// This is the final trust surface for C1. It is ~4 ensures blocks, each
+// auditable against the corresponding `MemStorage` method in
+// `ddb-lock-memory/src/storage.rs`:
+//   - `do_get` ↔ `MemStorage::get` (plain HashMap lookup).
+//   - `do_put_if_absent` ↔ `MemStorage::put_if_absent` (checks contains, inserts).
+//   - `do_update_if` ↔ `MemStorage::update_if` (checks RVN+owner, inserts).
+//   - `do_delete_if` ↔ `MemStorage::delete_if` (checks RVN+owner, removes).
+//
+// Using `assume_specification` (rather than `external_body` wrapper methods)
+// means the `VerifiedMemStorage` type has ZERO `external_body` methods of
+// its own. All four trait-impl methods and `new()` have verified bodies.
+
+pub assume_specification [do_get](
+    vms: &VerifiedMemStorage,
+    key: &LockKey,
+) -> (r: Result<Option<StoredLock>, StorageError>)
+    ensures match r {
+        Ok(Some(item)) => vms.items@.dom().contains(*key)
+                       && stored_lock_eq(item, vms.items@[*key]),
+        Ok(None) => !vms.items@.dom().contains(*key),
+        Err(StorageError::ConditionalCheckFailed) => false,
+        Err(_) => true,
+    };
+
+pub assume_specification [do_put_if_absent](
+    vms: &VerifiedMemStorage,
+    item: &StoredLock,
+) -> (r: Result<(), StorageError>)
+    ensures match r {
+        Ok(()) => !vms.items@.dom().contains(item.key),
+        Err(StorageError::ConditionalCheckFailed) =>
+            vms.items@.dom().contains(item.key),
+        Err(_) => true,
+    };
+
+pub assume_specification [do_update_if](
+    vms: &VerifiedMemStorage,
+    expect_rvn: &uuid::Uuid,
+    expect_owner: &String,
+    new: &StoredLock,
+) -> (r: Result<(), StorageError>)
+    ensures match r {
+        Ok(()) => vms.items@.dom().contains(new.key)
+               && vms.items@[new.key].rvn == *expect_rvn
+               && vms.items@[new.key].owner == *expect_owner,
+        Err(StorageError::ConditionalCheckFailed) =>
+            !vms.items@.dom().contains(new.key)
+            || vms.items@[new.key].rvn != *expect_rvn
+            || vms.items@[new.key].owner != *expect_owner,
+        Err(_) => true,
+    };
+
+pub assume_specification [do_delete_if](
+    vms: &VerifiedMemStorage,
+    key: &LockKey,
+    expect_rvn: &uuid::Uuid,
+    expect_owner: &String,
+) -> (r: Result<(), StorageError>)
+    ensures match r {
+        Ok(()) => vms.items@.dom().contains(*key)
+               && vms.items@[*key].rvn == *expect_rvn
+               && vms.items@[*key].owner == *expect_owner,
+        Err(StorageError::ConditionalCheckFailed) =>
+            !vms.items@.dom().contains(*key)
+            || vms.items@[*key].rvn != *expect_rvn
+            || vms.items@[*key].owner != *expect_owner,
+        Err(_) => true,
+    };
 
 impl VerifiedLockStorage for VerifiedMemStorage {
     open spec fn ghost_items(&self) -> Map<LockKey, StoredLock> {
@@ -243,11 +284,11 @@ impl VerifiedLockStorage for VerifiedMemStorage {
     }
 
     fn get(&self, key: &LockKey) -> (r: Result<Option<StoredLock>, StorageError>) {
-        self.inner_get(key)
+        do_get(self, key)
     }
 
     fn put_if_absent(&mut self, item: &StoredLock) -> (r: Result<(), StorageError>) {
-        match self.inner_put_if_absent(item) {
+        match do_put_if_absent(self, item) {
             Ok(()) => {
                 proof {
                     self.items@ = self.items@.insert(item.key, *item);
@@ -264,7 +305,7 @@ impl VerifiedLockStorage for VerifiedMemStorage {
         expect_owner: &String,
         new: &StoredLock,
     ) -> (r: Result<(), StorageError>) {
-        match self.inner_update_if(expect_rvn, expect_owner, new) {
+        match do_update_if(self, expect_rvn, expect_owner, new) {
             Ok(()) => {
                 proof {
                     self.items@ = self.items@.insert(new.key, *new);
@@ -281,7 +322,7 @@ impl VerifiedLockStorage for VerifiedMemStorage {
         expect_rvn: &uuid::Uuid,
         expect_owner: &String,
     ) -> (r: Result<(), StorageError>) {
-        match self.inner_delete_if(key, expect_rvn, expect_owner) {
+        match do_delete_if(self, key, expect_rvn, expect_owner) {
             Ok(()) => {
                 proof {
                     self.items@ = self.items@.remove(*key);
