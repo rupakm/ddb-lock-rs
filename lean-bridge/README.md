@@ -38,13 +38,14 @@ few minutes cold; subsequent builds reuse Leslie's already-compiled
   protocol contracts + 30 structural (opaque types, field projections,
   Nonempty witnesses, option types, conversions, primary key).
 - `SimRel.lean` — definitions only, one helper theorem, no sorries.
-- `Refinement.lean` — five `sorry`s, exactly the five refinement
-  theorems (three per-call obligations + two top theorems). Each carries
-  a TODO block describing what needs to happen to discharge it.
+- `Refinement.lean` — **4** `sorry`s (as of 2026-04-19, down from 5):
+  `acquire_refines`, `heartbeat_refines`, and the two top theorems.
+  `release_refines` is fully discharged (see `docs/bridge-plan.md`
+  §12 D3).
 
 Phase 3 work (not this package's scope) should replace the opaque-type
 axioms with concrete imports from `generated/GeneratedStandalone.lean`
-and discharge the five sorries.
+and discharge the remaining sorries.
 
 ## generated/
 
