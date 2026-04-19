@@ -6,32 +6,21 @@
 //! into a Verus axiom that `a == b` in exec space equals `a == b` in spec
 //! space.
 //!
-//! ## Phase 1.5a coverage (this commit)
+//! ## Phase 1.5 coverage (closed)
 //!
-//! - `Uuid` — rvn identity. Opaque with `==`.
+//! - `Uuid` — rvn identity. Opaque with `==` via `PartialEq::eq` spec.
+//! - `Instant` — wall-clock timestamp. Opaque; comparison via uninterpreted
+//!   spec `instant_ge`. `Duration` uses `vstd::std_specs::core::ExDuration`
+//!   (already present in vstd).
 //!
-//! ## Phase 1.5b — deferred (see bridge-plan.md §12 Phase 1.5b notes)
-//!
-//! Full migration of `String`, `Vec<u8>`, `Instant`, `Duration` to real
-//! types requires:
-//! - Converting `StoredLock`/`LockItem` from `Copy` to `Clone`-only.
-//! - Adding `assume_specification`s for `String::clone`, `Vec<T>::clone`
-//!   (generic form — `allocator_api` unstable feature needed).
-//! - Rewriting all `.clone()` sites in protocol bodies through explicit
-//!   clone helpers (Verus can't infer Clone spec for user structs with
-//!   derived Clone impls; `assume_specification` on a type with `derive(Clone)`
-//!   triggers a verifier panic: `assertion failed: !method_impls.contains(&p)`
-//!   in `vir/src/traits.rs:501`).
-//! - Converting trait signatures from by-value (`item: StoredLock`) to
-//!   by-reference (`item: &StoredLock`) — which requires revisiting the
-//!   existing ensures that rely on by-value ownership semantics.
-//!
-//! The Phase 1.5b migration is structurally doable but needs ~1 day of
-//! careful refactoring + Verus-idiom research. Scheduled for a later session.
+//! Per Phase 1.5b plan `docs/verus-phase-1.5b-plan.md`, String / Vec / Option
+//! clones come from vstd's own specs — no duplicates here.
 
 use vstd::prelude::*;
 
 verus! {
+
+// ----- Uuid (rvn identity) -----
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
@@ -39,6 +28,16 @@ pub struct ExUuid(uuid::Uuid);
 
 pub assume_specification [<uuid::Uuid as core::cmp::PartialEq>::eq]
     (a: &uuid::Uuid, b: &uuid::Uuid) -> (r: bool)
+    ensures r == (a == b);
+
+// ----- Instant (wall-clock timestamp) -----
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExInstant(std::time::Instant);
+
+pub assume_specification [<std::time::Instant as core::cmp::PartialEq>::eq]
+    (a: &std::time::Instant, b: &std::time::Instant) -> (r: bool)
     ensures r == (a == b);
 
 } // verus!

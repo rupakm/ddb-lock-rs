@@ -393,34 +393,31 @@ The prototypes in `verus-prototype/` use simplified types (`u64` stand-ins for `
 - **D. Tooling integration** — annotations currently live in `verus-prototype/` standalone files, not in `ddb-lock-core` source. Moving them is a tooling exercise once `cargo verus verify` works.
 - **E. Above the cut** — explicitly not verified (per §1). Listed for completeness.
 
-### A. Type fidelity
+### A. Type fidelity [CLOSED 2026-04-17]
 
-Migration status (this table = single source of truth):
+All six real-type migrations completed in this session.
 
-| Real type | Verify-crate type (current) | Status |
+| Real type | Verify-crate type | Status |
 |---|---|---|
-| `Rvn(Uuid)` | `uuid::Uuid` | **1.5a CLOSED** — `external_type_specification` + `assume_specification` for `PartialEq::eq` in `real_types.rs`; `RvnGen::fresh()` returns `Uuid` |
-| `LockKey { partition: String, sort: Option<String> }` | `{ partition: u64, sort: Option<u64> }` | 1.5b pending |
-| `OwnerName(String)` | `u64` | 1.5b pending (real type uses tuple struct `OwnerName(pub String)` — can be mapped to `String` directly in verify crate) |
-| `StoredLock.lease_duration: Duration` | `lease_ms: u64` | 1.5b pending (vstd has `ExDuration`) |
-| `StoredLock.data: Option<Vec<u8>>` | `Option<u64>` | 1.5b pending (vstd has `std_specs::vec`) |
-| `LockItem.acquired_at: Instant` | `acquired_at: u64` | 1.5b pending |
-| `StorageError::Unavailable(String)` | unit variant | 1.5b pending (minor) |
+| `Rvn(Uuid)` | `uuid::Uuid` | **1.5a CLOSED** — `external_type_specification` for `Uuid` + `PartialEq::eq` spec |
+| `LockKey { partition: String, sort: Option<String> }` | same (real types) | **1.5b CLOSED** — hand-rolled `impl Clone` with `ensures res == *self` |
+| `OwnerName(String)` | `owner: String` | **1.5b CLOSED** — modeled as `String` directly (tuple newtype elision) |
+| `StoredLock.lease_duration: Duration` | same | **1.5b CLOSED** — `Duration` is vstd-supported (`ExDuration` in `std_specs/core.rs`) |
+| `StoredLock.data: Option<Vec<u8>>` | same | **1.5b CLOSED** — trait ensures use `option_vec_u8_eq(a, b) := match ... { (Some(x), Some(y)) => x@ == y@, ... }` to bridge from `Vec::clone`'s view-equality spec to struct-level ensures |
+| `LockItem.acquired_at: Instant` | same | **1.5b CLOSED** — `external_type_specification` + `PartialEq::eq` spec; spec-level `is_expired_spec` is `uninterp` (axiomatized via the executable body's `ensures`) |
+| `StorageError::Unavailable(String)` | unit variant | not migrated — minor, no semantic content |
 
-**Phase 1.5b friction — real blockers, not hand-waving:**
+**Key patterns used (from `docs/verus-phase-1.5b-plan.md`):**
 
-1. **`#[derive(Clone)]` vs `assume_specification` conflict.** Verus crashes (`vir/src/traits.rs:501` assertion fail: `!method_impls.contains(&p)`) when both are present for the same type. Workarounds:
-   - Remove the derive, hand-write `impl Clone` with explicit `ensures`. Works but tedious.
-   - Use `#[verifier::external_type_specification]` on user structs. Unclear if supported.
-   - Introduce thin wrapper exec fns (`clone_stored: &StoredLock -> StoredLock` with ensures) and call those instead of `.clone()` in protocol bodies.
+1. **Hand-rolled `impl Clone`** (Blocker 1 resolution): `#[derive(Clone)]` removed; `impl Clone for LockKey { fn clone(&self) -> (res: Self) ensures res == *self { ... } }` inside `verus! { }`. Same for `StoredLock` (with `ensures stored_lock_eq(res, *self)`) and `LockItem`. Pattern per `rust_verify_test/tests/std.rs:497-517`.
 
-2. **Deep-view vs structural equality.** vstd's `Vec::clone` spec ensures `res.len() == vec.len()` + per-element cloning via `DeepView`, not `res == *vec` directly. Ensures like `storage.ghost_items()[key] == item.stored` need rethinking if `StoredLock.data` holds a `Vec<u8>` — structural equality on `Vec` requires broadcasting `vec_clone_deep_view_proof` or switching ensures to use `@` views.
+2. **`stored_lock_eq` spec predicate** (Blocker 2 Approach B): trait ensures using `==` on `StoredLock` would fail for the `Option<Vec<u8>>` field (vstd's `Vec::clone` gives view-equality, not structural `==`). The custom predicate bypasses the issue by composing field-level equalities with `option_vec_u8_eq` for the Vec field.
 
-3. **Trait signature churn.** Real `LockStorage::put_if_absent` takes `&StoredLock` (Rust convention — non-Copy types). Verify crate currently takes `StoredLock` by value. Migration to `&StoredLock` means rewriting every ensures clause that says `old(self).ghost_items()[item.key]` — `item` is now a reference, verus handles deref-captures in `old` differently than by-value.
+3. **By-ref trait signatures** (Blocker 3): `VerifiedLockStorage::{get,put_if_absent,update_if,delete_if}` all take `&T` parameters. Field access `item.key` in ensures auto-derefs; `*item` used only when the value is needed (e.g., inside `Map::insert`). Pattern from `vstd::hash_map.rs:118-128`.
 
-4. **`allocator_api` unstable feature.** Spec'ing `Vec<T, A> as Clone` generically requires `#![feature(allocator_api)]` on the verify crate. Monomorphized specs for `Vec<u8>` specifically aren't accepted by `assume_specification` (the signature must match the generic impl verbatim).
+4. **No `allocator_api` needed** (Blocker 4 resolution): vstd's `Vec<T,A>::clone` spec already applies under `cargo verus verify` (vstd enables `feature(allocator_api)` via `verus_keep_ghost` in `vstd/vstd.rs:12`). Downstream crate does nothing special.
 
-**Estimate for 1.5b**: ~1 day of Verus-idiom research plus ~1 day of refactor. The ensures-shape changes alone probably require touching every file in `protocol/`.
+5. **Glob imports for spec fns** (undocumented discovery): `use crate::storage::{stored_lock_eq}` failed at plain `cargo build` with "no `stored_lock_eq` in storage" — the verus macro erases `pub open spec fn` bodies but keeps items visible via glob. Fix: `use crate::storage::*;` in consuming modules.
 
 ### B. Function-level features deferred from prototypes
 

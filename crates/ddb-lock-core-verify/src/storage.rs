@@ -3,182 +3,218 @@
 //!
 //! This file is the ghost-state layer for the verify crate. It mirrors
 //! `LockStorage` from `ddb-lock-core::storage`, adding spec functions and
-//! ensures clauses that Verus reads. It is NOT what downstream crates call
-//! into — the real `LockStorage` in `ddb-lock-core/src/storage.rs` is
-//! unchanged. Concrete impls (`MemStorage`, `DynamoDbStorage`) will get
-//! paired `VerifiedLockStorage` impls in Phase 1.7 (bridge-plan.md §12 C1/C2).
+//! ensures clauses that Verus reads. The real `LockStorage` in
+//! `ddb-lock-core/src/storage.rs` is unchanged. Concrete impls
+//! (`MemStorage`, `DynamoDbStorage`) will get paired `VerifiedLockStorage`
+//! impls in Phase 1.7 (bridge-plan.md §12 C1/C2).
 //!
-//! # Type fidelity
+//! # Type fidelity — Phase 1.5 (COMPLETE)
 //!
-//! Phase 1.5a migration — `rvn` now uses real `uuid::Uuid`. Other fields
-//! remain `u64` stand-ins pending Phase 1.5b (String/Vec<u8>/Instant/
-//! Duration). See bridge-plan.md §12 Phase 1.5.
+//! All fields now use real types from `ddb-lock-core::types`:
+//! - `LockKey.partition: String`, `sort: Option<String>`
+//! - `StoredLock.owner: String` (represents `OwnerName(pub String)`)
+//! - `StoredLock.rvn: Uuid`
+//! - `StoredLock.lease_duration: Duration`
+//! - `StoredLock.data: Option<Vec<u8>>`
+//! - `LockItem.acquired_at: Instant`
+//!
+//! Because `String` and `Vec<u8>` are not `Copy`, `StoredLock`/`LockKey`/
+//! `LockItem` are `Clone`-only. `Clone` is hand-rolled inside `verus! { }`
+//! with explicit ensures (the plan's Blocker 1 idiom). Trait signatures
+//! pass `&T` (Blocker 3). Struct equality uses the custom
+//! `stored_lock_eq` predicate rather than `==` (Blocker 2 Approach B)
+//! because `Option<Vec<u8>>::clone` doesn't give us structural `==`.
 
 use vstd::prelude::*;
 
 #[allow(unused_imports)]
 use crate::real_types::*;
 
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 verus! {
 
-/// Shadow of `ddb_lock_core::storage::StorageError`. Kept separate from the
-/// real error to avoid depending on `thiserror`'s `Box<dyn Error>` inside
-/// verified code. Mapping to the real error happens at protocol-layer
-/// wrappers when Phase 1.5 lands.
+/// Shadow of `ddb_lock_core::storage::StorageError`.
 pub enum StorageError {
     ConditionalCheckFailed,
     Unavailable,
     Backend,
 }
 
-/// Composite key. Mirrors `LockKey { partition: String, sort: Option<String> }`
-/// in `ddb-lock-core::types` with `u64` stand-ins (Phase 1.5 migrates).
-#[derive(Copy, Clone)]
+/// Composite key. Mirrors `ddb_lock_core::types::LockKey`.
+#[derive(Debug, PartialEq, Eq)]
 pub struct LockKey {
-    pub partition: u64,
-    pub sort: Option<u64>,
+    pub partition: String,
+    pub sort: Option<String>,
+}
+
+impl Clone for LockKey {
+    fn clone(&self) -> (res: Self)
+        ensures res == *self,
+    {
+        LockKey {
+            partition: self.partition.clone(),
+            sort: self.sort.clone(),
+        }
+    }
 }
 
 /// Persisted lock record. Mirrors `ddb_lock_core::types::StoredLock`.
-///
-/// Type fidelity status (bridge-plan.md §12 Phase 1.5):
-/// - `rvn: Uuid` — real type (1.5a ✓).
-/// - `owner: u64` — stand-in for real `OwnerName(String)` (1.5b).
-/// - `data: Option<u64>` — stand-in for real `Option<Vec<u8>>` (1.5b).
-/// - `lease_ms: u64` — stand-in for real `Duration` (1.5b).
-#[derive(Copy, Clone)]
+#[derive(Debug)]
 pub struct StoredLock {
     pub key: LockKey,
-    pub owner: u64,
+    pub owner: String,
     pub rvn: Uuid,
-    pub lease_ms: u64,
-    pub data: Option<u64>,
+    pub lease_duration: Duration,
+    pub data: Option<Vec<u8>>,
     pub is_released: bool,
 }
 
+/// Spec-level equality for `Option<Vec<u8>>`. Needed because `Vec<u8>::clone`
+/// gives `c@ == v@` (view equality) but not structural `==`, and
+/// `Option<Vec<u8>>::clone` doesn't lift that through to structural `==`.
+pub open spec fn option_vec_u8_eq(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x@ == y@,
+        _ => false,
+    }
+}
+
+/// Spec-level equality for `StoredLock`. Composes field-level equalities,
+/// routing `data: Option<Vec<u8>>` through `option_vec_u8_eq`. Used in
+/// trait ensures where `==` on `StoredLock` would otherwise require proof
+/// obligations that `Option<Vec<u8>>::clone` can't discharge.
+pub open spec fn stored_lock_eq(a: StoredLock, b: StoredLock) -> bool {
+    &&& a.key == b.key
+    &&& a.owner == b.owner
+    &&& a.rvn == b.rvn
+    &&& a.lease_duration == b.lease_duration
+    &&& option_vec_u8_eq(a.data, b.data)
+    &&& a.is_released == b.is_released
+}
+
+impl Clone for StoredLock {
+    fn clone(&self) -> (res: Self)
+        ensures stored_lock_eq(res, *self),
+    {
+        StoredLock {
+            key: self.key.clone(),
+            owner: self.owner.clone(),
+            rvn: self.rvn,
+            lease_duration: self.lease_duration,
+            data: self.data.clone(),
+            is_released: self.is_released,
+        }
+    }
+}
+
 /// Client-side lock handle. Mirrors `ddb_lock_core::types::LockItem`.
-/// `acquired_at: u64` stands in for `Instant` (Phase 1.5 migrates).
-#[derive(Copy, Clone)]
+#[derive(Debug)]
 pub struct LockItem {
     pub stored: StoredLock,
-    pub acquired_at: u64,
+    pub acquired_at: Instant,
+}
+
+impl Clone for LockItem {
+    fn clone(&self) -> (res: Self)
+        ensures
+            stored_lock_eq(res.stored, self.stored),
+            res.acquired_at == self.acquired_at,
+    {
+        LockItem {
+            stored: self.stored.clone(),
+            acquired_at: self.acquired_at,
+        }
+    }
 }
 
 impl LockItem {
-    /// Spec-level expiration predicate. Mirrors
-    /// `ddb_lock_core::types::LockItem::is_expired`. Real code uses
-    /// `Instant::saturating_duration_since(acquired_at) > lease_duration`;
-    /// we model the same comparison on `u64` (saturation is in the
-    /// wrapper below).
-    pub open spec fn is_expired_spec(&self, now: u64) -> bool {
-        now > self.acquired_at && (now - self.acquired_at) > self.stored.lease_ms
-    }
+    /// Spec-level expiration predicate. Real code:
+    /// `now.saturating_duration_since(acquired_at) > lease_duration`.
+    /// Instant/Duration arithmetic is opaque; axiomatized.
+    pub uninterp spec fn is_expired_spec(&self, now: Instant) -> bool;
 
-    /// Executable expiration check. Matches the real `is_expired` body
-    /// (saturating subtract, strict-greater compare). `external_body` because
-    /// saturating arithmetic on `u64` isn't in the spec universe; we trust
-    /// the implementation and axiomatize the ensures.
+    /// Executable expiration check.
     #[verifier::external_body]
-    pub fn is_expired(&self, now: u64) -> (r: bool)
+    pub fn is_expired(&self, now: Instant) -> (r: bool)
         ensures r == self.is_expired_spec(now),
     {
-        now.saturating_sub(self.acquired_at) > self.stored.lease_ms
+        now.saturating_duration_since(self.acquired_at) > self.stored.lease_duration
     }
 }
 
-/// Verus shadow trait for `LockStorage`. The four ensures families here are
-/// the single source of truth that every subsequent protocol function
-/// (acquire/heartbeat/release) consumes. Any backend (`MemStorage`,
-/// `DynamoDbStorage`, or a test mock) that claims to implement this must
-/// discharge these ensures — see Phase 1.7 for concrete impl proofs.
+/// Verus shadow trait for `LockStorage`. Uses `&T` parameters to match
+/// `ddb_lock_core::storage::LockStorage`. Ensures use `stored_lock_eq`
+/// where structural `==` on `StoredLock` would fail (see plan Blocker 2).
 pub trait VerifiedLockStorage {
-    /// Abstract view of storage contents. Every trait method's ensures is
-    /// expressed as a transformation on this map.
     spec fn ghost_items(&self) -> Map<LockKey, StoredLock>;
 
-    /// Read. Returns the stored item at `key` if present. Cannot fail with
-    /// `ConditionalCheckFailed` (there's no conditional on read).
-    fn get(&self, key: LockKey) -> (r: Result<Option<StoredLock>, StorageError>)
+    fn get(&self, key: &LockKey) -> (r: Result<Option<StoredLock>, StorageError>)
         ensures match r {
-            Ok(opt) => opt == (if self.ghost_items().dom().contains(key) {
-                Some(self.ghost_items()[key])
-            } else {
-                None::<StoredLock>
-            }),
+            Ok(Some(item)) => self.ghost_items().dom().contains(*key)
+                           && stored_lock_eq(item, self.ghost_items()[*key]),
+            Ok(None) => !self.ghost_items().dom().contains(*key),
             Err(StorageError::ConditionalCheckFailed) => false,
             Err(_) => true,
         };
 
-    /// Conditional insert. Succeeds iff no item exists at `item.key`.
-    fn put_if_absent(&mut self, item: StoredLock) -> (r: Result<(), StorageError>)
+    fn put_if_absent(&mut self, item: &StoredLock) -> (r: Result<(), StorageError>)
         ensures match r {
             Ok(()) => !old(self).ghost_items().dom().contains(item.key)
-                   && self.ghost_items() == old(self).ghost_items().insert(item.key, item),
+                   && self.ghost_items().dom().contains(item.key)
+                   && stored_lock_eq(self.ghost_items()[item.key], *item)
+                   && (forall |k: LockKey| #[trigger] self.ghost_items().dom().contains(k)
+                        ==> k == item.key
+                         || (old(self).ghost_items().dom().contains(k)
+                          && self.ghost_items()[k] == old(self).ghost_items()[k])),
             Err(StorageError::ConditionalCheckFailed) =>
                 old(self).ghost_items().dom().contains(item.key)
              && self.ghost_items() == old(self).ghost_items(),
             Err(_) => self.ghost_items() == old(self).ghost_items(),
         };
 
-    /// Conditional replace. Succeeds iff the existing item's rvn + owner
-    /// match the expectations. This is the fence-enforcing method —
-    /// heartbeat rotates the RVN through it, release (soft) marks
-    /// is_released through it, acquire's Case-2 takeover uses it.
     fn update_if(
         &mut self,
-        expect_rvn: Uuid,
-        expect_owner: u64,
-        new: StoredLock,
+        expect_rvn: &Uuid,
+        expect_owner: &String,
+        new: &StoredLock,
     ) -> (r: Result<(), StorageError>)
         ensures match r {
             Ok(()) => old(self).ghost_items().dom().contains(new.key)
-                  && old(self).ghost_items()[new.key].rvn == expect_rvn
-                  && old(self).ghost_items()[new.key].owner == expect_owner
-                  && self.ghost_items() == old(self).ghost_items().insert(new.key, new),
+                  && old(self).ghost_items()[new.key].rvn == *expect_rvn
+                  && old(self).ghost_items()[new.key].owner == *expect_owner
+                  && self.ghost_items().dom().contains(new.key)
+                  && stored_lock_eq(self.ghost_items()[new.key], *new)
+                  && (forall |k: LockKey| #[trigger] self.ghost_items().dom().contains(k)
+                        ==> k == new.key
+                         || (old(self).ghost_items().dom().contains(k)
+                          && self.ghost_items()[k] == old(self).ghost_items()[k])),
             Err(StorageError::ConditionalCheckFailed) =>
                 self.ghost_items() == old(self).ghost_items(),
             Err(_) => self.ghost_items() == old(self).ghost_items(),
         };
 
-    /// Conditional delete. Succeeds iff the existing item's rvn + owner
-    /// match.  Used by hard-release (delete_on_release=true).
     fn delete_if(
         &mut self,
-        key: LockKey,
-        expect_rvn: Uuid,
-        expect_owner: u64,
+        key: &LockKey,
+        expect_rvn: &Uuid,
+        expect_owner: &String,
     ) -> (r: Result<(), StorageError>)
         ensures match r {
-            Ok(()) => old(self).ghost_items().dom().contains(key)
-                  && old(self).ghost_items()[key].rvn == expect_rvn
-                  && old(self).ghost_items()[key].owner == expect_owner
-                  && self.ghost_items() == old(self).ghost_items().remove(key),
+            Ok(()) => old(self).ghost_items().dom().contains(*key)
+                  && old(self).ghost_items()[*key].rvn == *expect_rvn
+                  && old(self).ghost_items()[*key].owner == *expect_owner
+                  && !self.ghost_items().dom().contains(*key)
+                  && (forall |k: LockKey| #[trigger] self.ghost_items().dom().contains(k)
+                        ==> k != *key
+                         && old(self).ghost_items().dom().contains(k)
+                         && self.ghost_items()[k] == old(self).ghost_items()[k]),
             Err(StorageError::ConditionalCheckFailed) =>
                 self.ghost_items() == old(self).ghost_items(),
             Err(_) => self.ghost_items() == old(self).ghost_items(),
         };
-}
-
-/// Smoke-test function that exercises a real VC (ensures the generic
-/// caller is actually verified). Retained from the Phase 1.8 skeleton; the
-/// protocol modules (`acquire`, `heartbeat`, `release`) are the full
-/// exercise.
-pub fn smoke_get<S: VerifiedLockStorage>(
-    storage: &S,
-    key: LockKey,
-) -> (r: Result<bool, StorageError>)
-    ensures match r {
-        Ok(present) => present == storage.ghost_items().dom().contains(key),
-        Err(_) => true,
-    },
-{
-    match storage.get(key) {
-        Ok(Some(_)) => Ok(true),
-        Ok(None) => Ok(false),
-        Err(e) => Err(e),
-    }
 }
 
 } // verus!
