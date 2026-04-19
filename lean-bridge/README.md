@@ -1,9 +1,52 @@
 # lean-bridge
 
-Lean artifacts emitted from the Verus-verified `ddb-lock-core-verify`
-crate. Closes bridge-plan.md §12 Phase 1.9.
+Lean package containing the refinement proof that ties the
+Verus-verified `ddb-lock-core-verify` crate to Leslie's `MsgLeaseLock`
+abstract model.
 
-## What's here
+## Layout
+
+- `lakefile.lean` + `lean-toolchain` — Lake package config. Depends on
+  Leslie via `require leslie from ".." / ".." / "leslie"`. Lean 4.27.0.
+- `DdbLockBridge.lean` — library root.
+- `DdbLockBridge/VerusContracts.lean` — Tier-1 axioms restating the
+  `ensures` of `acquire_nonblock` / `heartbeat` / `release` from
+  `crates/ddb-lock-core-verify/src/protocol/*.rs` (bridge-plan.md §5, §6).
+- `DdbLockBridge/SimRel.lean` — `SimRelV2 : RustState → MsgLeaseState n → Prop`
+  per bridge-plan.md §6.
+- `DdbLockBridge/Refinement.lean` — per-call refinement obligation
+  skeletons (`acquire_refines`, `heartbeat_refines`, `release_refines`)
+  and the top theorems (`ddb_lock_rs_refines_msg_lease_lock`,
+  `ddb_lock_rs_writes_serialized`). `sorry`-based skeletons as of Phase 2.
+- `generated/` — output of `verus -V emit-lean` from Phase 1.9.
+
+## Building
+
+```bash
+cd lean-bridge
+lake build
+```
+
+Build expects `/Users/rupak/Code/tla/leslie` checked out at the sibling
+path (the `require` in `lakefile.lean` uses a relative path). Takes a
+few minutes cold; subsequent builds reuse Leslie's already-compiled
+.olean artifacts via Lake's cache.
+
+## Status
+
+- `VerusContracts.lean` — axioms, no sorries. 33 custom axioms: 3
+  protocol contracts + 30 structural (opaque types, field projections,
+  Nonempty witnesses, option types, conversions, primary key).
+- `SimRel.lean` — definitions only, one helper theorem, no sorries.
+- `Refinement.lean` — five `sorry`s, exactly the five refinement
+  theorems (three per-call obligations + two top theorems). Each carries
+  a TODO block describing what needs to happen to discharge it.
+
+Phase 3 work (not this package's scope) should replace the opaque-type
+axioms with concrete imports from `generated/GeneratedStandalone.lean`
+and discharge the five sorries.
+
+## generated/
 
 `generated/` — output of `verus -V emit-lean`:
 
