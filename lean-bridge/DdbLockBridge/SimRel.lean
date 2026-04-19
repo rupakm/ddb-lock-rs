@@ -110,6 +110,30 @@ structure SimRelV2 {n : Nat} (hn : n ≥ 1) (r : RustState) (m : MsgLeaseState n
   leaseActive_eq :
     m.leaseActive = (match rustHolder r with | none => false | some _ => true)
 
+  /-- `nextToken` coherence: if the primary key has an active holder, the
+      Leslie `nextToken` is one past the holder's Rust-rvn-token, i.e.
+      `rvnToNat sl.rvn + 1 = m.nextToken`. This is the invariant that
+      `processRelease` / `processHeartbeat` gates require (`token + 1 =
+      s.nextToken`).
+
+      Stretch goal from `docs/bridge-plan.md` §12 D3: the strict
+      preservation of this invariant across the three Leslie sub-traces
+      we fire (and across the `expireLease` stutter) falls out from the
+      Leslie step semantics — none of `sendReleaseReq`, `processRelease`,
+      `recvReleaseResp`, `sendHeartbeatReq`, `processHeartbeat`,
+      `recvHeartbeatResp`, `sendAcquireReq`, `recvAcquireResp` touch
+      `nextToken` except `processAcquire` (which bumps it and creates a
+      fresh holder simultaneously, preserving the relation).
+
+      The Rust-side counterpart — ensuring that every successful
+      `acquire_nonblock` result's `rvnToNat item.stored.rvn + 1` matches
+      the post-state's abstract `nextToken` — is the content of
+      `acquire_refines`' `.ok` branch, which must rebuild this field of
+      `SimRelV2` after firing its three-step Leslie sub-trace. -/
+  nextToken_coherence :
+    ∀ sl, rustHolder r = some sl →
+          rvnToNat sl.rvn + 1 = m.nextToken
+
 /-! ## Discharged non-local gates — note
 
 §6: "The `processHeartbeat` non-local gates (documented in the
