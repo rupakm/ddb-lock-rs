@@ -27,18 +27,22 @@ pub enum AcquireError {
     Storage(StorageError),
 }
 
-/// Mirrors `ddb_lock_core::options::AcquireOptions`, field-for-field for the
-/// ones the protocol reads. Missing fields vs. real type (pending Phase 1.5):
-/// `replace_data`, `reentrant`, `additional_attrs`, `refresh_period`,
-/// `skip_blocking_wait` (here subsumed by calling the nonblock variant),
-/// `data`.
+/// Mirrors `ddb_lock_core::options::AcquireOptions`. Missing fields vs.
+/// real type (pending Phase 1.5): `reentrant`, `additional_attrs`,
+/// `refresh_period`, `skip_blocking_wait` (here subsumed by calling the
+/// nonblock variant). `data` is `Option<u64>` stand-in for `Option<Vec<u8>>`.
 pub struct AcquireOptions {
     pub key: LockKey,
     pub lease_ms: u64,
     pub acquire_timeout_ms: u64,
+    pub data: Option<u64>,
+    /// When taking over a soft-released lock (Case 2), `true` overwrites
+    /// its data with `self.data`; `false` preserves the existing data.
+    /// Case 1 (brand-new lock) always uses `self.data`.
+    pub replace_data: bool,
 }
 
-/// Build a fresh `StoredLock` for Case-1 (install) or Case-2 (takeover).
+/// Build a fresh `StoredLock` for Case-1 (install) — uses `opts.data`.
 pub fn build_new(
     key: LockKey,
     owner: u64,
@@ -50,6 +54,7 @@ pub fn build_new(
         r.owner == owner,
         r.rvn == fresh_rvn,
         r.lease_ms == opts.lease_ms,
+        r.data == opts.data,
         r.is_released == false,
 {
     StoredLock {
@@ -57,6 +62,34 @@ pub fn build_new(
         owner,
         rvn: fresh_rvn,
         lease_ms: opts.lease_ms,
+        data: opts.data,
+        is_released: false,
+    }
+}
+
+/// Build a `StoredLock` for Case-2 (takeover). The key always comes from
+/// `opts.key`; the data is either `opts.data` (if `replace_data=true`) or
+/// `existing.data` (preserved). Mirrors the real `acquire.rs:113-134`.
+pub fn build_takeover(
+    owner: u64,
+    fresh_rvn: u64,
+    existing: StoredLock,
+    opts: &AcquireOptions,
+) -> (r: StoredLock)
+    ensures
+        r.key == opts.key,
+        r.owner == owner,
+        r.rvn == fresh_rvn,
+        r.lease_ms == opts.lease_ms,
+        r.data == (if opts.replace_data { opts.data } else { existing.data }),
+        r.is_released == false,
+{
+    StoredLock {
+        key: opts.key,
+        owner,
+        rvn: fresh_rvn,
+        lease_ms: opts.lease_ms,
+        data: if opts.replace_data { opts.data } else { existing.data },
         is_released: false,
     }
 }
@@ -136,7 +169,7 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
         Ok(Some(existing)) if existing.is_released => {
             // Case 2: soft-released, try takeover with a fresh RVN.
             let fresh_rvn = gen.fresh();
-            let new_lock = build_new(opts.key, owner, fresh_rvn, opts);
+            let new_lock = build_takeover(owner, fresh_rvn, existing, opts);
             match storage.update_if(existing.rvn, existing.owner, new_lock) {
                 Ok(()) => Ok(LockItem {
                     stored: new_lock,

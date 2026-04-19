@@ -428,29 +428,22 @@ Each of these is a gap in the verified protocol body. Without closing these, the
 - **Where done**: `verus-prototype/14_acquire_blocking.rs` (alongside B1), and Phase 1.6 for integration. Estimated: 1–2 days.
 - **Soundness impact if deferred**: the loop bound. Without modeling time, we can't prove the loop terminates against a `deadline`. We fall back to `decreases` on an iteration counter as in prototype 06.
 
-#### B3. `LockItem::is_expired(now)` fast-path in heartbeat [MEDIUM PRIORITY]
+#### B3. `LockItem::is_expired(now)` fast-path in heartbeat [CLOSED 2026-04-17]
 
 - **Real code**: `crates/ddb-lock-core/src/protocol/heartbeat.rs:26-28` returns `HeartbeatError::LeaseExpired` if `lock.is_expired(now)` is true, BEFORE touching storage.
-- **Prototype coverage**: Prototype 12 skips this check entirely. Prototype goes straight to `update_if`.
-- **What's missing**: encoding `is_expired` as a Verus function on `LockItem` with `spec fn` semantics. Adding an early-return to the verified body.
-- **Where done**: extend prototype 12 in Phase 1.5, folded into real-type migration. Estimated: 1 day.
-- **Soundness impact if deferred**: the real function has an extra error return path that the proof currently doesn't cover. If the fast-path is removed or weakened, we'd never notice.
+- **Resolution**: `crates/ddb-lock-core-verify/src/storage.rs` adds `LockItem::is_expired_spec` (pure `spec fn`) and an `#[verifier::external_body]` executable `is_expired` wrapper. `heartbeat` now has an ensures clause for the LeaseExpired branch (`old(lock).is_expired_spec(now_ns) && storage/gen/lock unchanged`) and calls `lock.is_expired(now_ns)` as its first action.
 
-#### B4. Data field propagation in heartbeat and release [MEDIUM PRIORITY]
+#### B4. Data field propagation in heartbeat and release [CLOSED 2026-04-17, type-stub]
 
 - **Real code**: heartbeat.rs:26-32 has `match &opts.new_data { None => preserve, Some(v) => v.clone() }` tri-state; release.rs similarly.
-- **Prototype coverage**: none.
-- **What's missing**: encode `Option<Option<Vec<u8>>>` tri-state in ensures, prove correct preservation and update.
-- **Where done**: Phase 1.5, as part of real-type migration. Estimated: 1–2 days.
-- **Soundness impact if deferred**: heartbeat could silently drop or corrupt the `data` field and the current proof wouldn't catch it.
+- **Resolution**: `StoredLock.data: Option<u64>` added (u64 stand-in for `Vec<u8>`, Phase 1.5 migrates to real). `HeartbeatOptions { new_data: Option<Option<u64>> }` and `ReleaseOptions { new_data, best_effort, delete_on_release }` added with a shared `apply_new_data` spec helper. Both protocol bodies apply the tri-state and have an ensures clause witnessing `result.data == apply_new_data(old.data, opts.new_data)`.
+- **Remaining (Phase 1.5)**: migrate `Option<u64>` stand-in to real `Option<Vec<u8>>`. The proof shape won't change — the spec helper is already generic over the payload type.
 
-#### B5. `AcquireOptions` field coverage
+#### B5. `AcquireOptions` field coverage [PARTIAL 2026-04-17]
 
 - **Real code**: `AcquireOptions` has `data, replace_data, delete_on_release, lease_duration, acquire_timeout, refresh_period, reentrant, skip_blocking_wait, additional_attrs` fields.
-- **Prototype coverage**: `lease_ms, acquire_timeout_ms` only.
-- **What's missing**: `replace_data` affects Case 2's takeover semantics. `reentrant` is above the cut (client-layer feature, §10 Q1 kept it out of protocol). `additional_attrs` is DynamoDB pass-through, no semantic content for the protocol.
-- **Where done**: Phase 1.5 for the semantic fields; `reentrant`/`additional_attrs` remain above the cut.
-- **Soundness impact if deferred**: `replace_data=true` path is not covered.
+- **Resolution so far**: `data: Option<u64>` and `replace_data: bool` added to verify crate's `AcquireOptions`. `build_takeover` selects between `opts.data` and `existing.data` per `replace_data`; ensures witnesses the choice. Case-1 `build_new` always uses `opts.data`.
+- **Remaining**: `lease_duration: Duration` (vs. `lease_ms: u64`), `refresh_period` (needs B1 blocking loop), `skip_blocking_wait` (subsumed by naming: `acquire_nonblock` is the skip=true variant), `acquire_timeout` (needs B1). `reentrant` and `additional_attrs` remain above the cut.
 
 #### B6. Fresh-RVN integration [CLOSED 2026-04-17]
 

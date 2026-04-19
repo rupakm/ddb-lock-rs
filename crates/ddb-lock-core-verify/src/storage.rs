@@ -37,15 +37,16 @@ pub struct LockKey {
     pub sort: Option<u64>,
 }
 
-/// Persisted lock record. Mirrors `ddb_lock_core::types::StoredLock`. Missing
-/// fields vs. real type (pending Phase 1.5): `data: Option<Vec<u8>>`,
-/// `lease_duration: Duration` (here `lease_ms: u64`).
+/// Persisted lock record. Mirrors `ddb_lock_core::types::StoredLock`. Field
+/// `data: Option<u64>` stands in for real `Option<Vec<u8>>` (Phase 1.5),
+/// `lease_ms: u64` stands in for `Duration` (Phase 1.5).
 #[derive(Copy, Clone)]
 pub struct StoredLock {
     pub key: LockKey,
     pub owner: u64,
     pub rvn: u64,
     pub lease_ms: u64,
+    pub data: Option<u64>,
     pub is_released: bool,
 }
 
@@ -55,6 +56,28 @@ pub struct StoredLock {
 pub struct LockItem {
     pub stored: StoredLock,
     pub acquired_at: u64,
+}
+
+impl LockItem {
+    /// Spec-level expiration predicate. Mirrors
+    /// `ddb_lock_core::types::LockItem::is_expired`. Real code uses
+    /// `Instant::saturating_duration_since(acquired_at) > lease_duration`;
+    /// we model the same comparison on `u64` (saturation is in the
+    /// wrapper below).
+    pub open spec fn is_expired_spec(&self, now: u64) -> bool {
+        now > self.acquired_at && (now - self.acquired_at) > self.stored.lease_ms
+    }
+
+    /// Executable expiration check. Matches the real `is_expired` body
+    /// (saturating subtract, strict-greater compare). `external_body` because
+    /// saturating arithmetic on `u64` isn't in the spec universe; we trust
+    /// the implementation and axiomatize the ensures.
+    #[verifier::external_body]
+    pub fn is_expired(&self, now: u64) -> (r: bool)
+        ensures r == self.is_expired_spec(now),
+    {
+        now.saturating_sub(self.acquired_at) > self.stored.lease_ms
+    }
 }
 
 /// Verus shadow trait for `LockStorage`. The four ensures families here are

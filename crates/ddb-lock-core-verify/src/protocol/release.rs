@@ -27,6 +27,24 @@ pub enum ReleaseError {
     Storage(StorageError),
 }
 
+/// Mirrors `ddb_lock_core::options::ReleaseOptions`. `new_data` is the same
+/// tri-state as `HeartbeatOptions::new_data` — soft-release can leave a
+/// "final state" payload in the is_released record so that hot-reconnect
+/// or observers can read it.
+pub struct ReleaseOptions {
+    pub new_data: Option<Option<u64>>,
+    pub best_effort: bool,
+    pub delete_on_release: bool,
+}
+
+/// Pure spec helper: apply the tri-state `new_data` operator.
+pub open spec fn apply_new_data(existing: Option<u64>, new_data: Option<Option<u64>>) -> Option<u64> {
+    match new_data {
+        None => existing,
+        Some(v) => v,
+    }
+}
+
 /// Release a held lock. Two modes:
 ///
 /// - **Hard release** (`delete_on_release=true`): delete the entry via
@@ -41,8 +59,7 @@ pub enum ReleaseError {
 pub fn release<S: VerifiedLockStorage>(
     storage: &mut S,
     lock: &LockItem,
-    delete_on_release: bool,
-    best_effort: bool,
+    opts: &ReleaseOptions,
 ) -> (r: Result<bool, ReleaseError>)
     ensures
         // On Err, storage is unchanged.
@@ -53,35 +70,42 @@ pub fn release<S: VerifiedLockStorage>(
 
         // V5 hard-delete: Ok(true) + delete=true → entry removed.
         match r {
-            Ok(true) if delete_on_release =>
+            Ok(true) if opts.delete_on_release =>
                 !storage.ghost_items().dom().contains(lock.stored.key),
             _ => true,
         },
 
         // V5 soft-release: Ok(true) + delete=false → entry marked
-        // is_released, owner + rvn preserved.
+        // is_released, owner + rvn preserved, data updated per tri-state opts.
         match r {
-            Ok(true) if !delete_on_release =>
+            Ok(true) if !opts.delete_on_release =>
                 storage.ghost_items().dom().contains(lock.stored.key)
              && storage.ghost_items()[lock.stored.key].is_released == true
              && storage.ghost_items()[lock.stored.key].owner == lock.stored.owner
-             && storage.ghost_items()[lock.stored.key].rvn == lock.stored.rvn,
+             && storage.ghost_items()[lock.stored.key].rvn == lock.stored.rvn
+             && storage.ghost_items()[lock.stored.key].data
+                    == apply_new_data(lock.stored.data, opts.new_data),
             _ => true,
         },
 
         // Ok(false) only reachable when best_effort=true (CCF swallowed);
         // storage in that case is unchanged.
         match r {
-            Ok(false) => best_effort && storage.ghost_items() == old(storage).ghost_items(),
+            Ok(false) => opts.best_effort && storage.ghost_items() == old(storage).ghost_items(),
             _ => true,
         },
 {
-    let outcome = if delete_on_release {
+    let outcome = if opts.delete_on_release {
         storage.delete_if(lock.stored.key, lock.stored.rvn, lock.stored.owner)
     } else {
+        let new_data = match opts.new_data {
+            None => lock.stored.data,
+            Some(v) => v,
+        };
         let new_stored = StoredLock {
             is_released: true,
             rvn: lock.stored.rvn, // soft-release keeps RVN for hot-reconnect
+            data: new_data,
             ..lock.stored
         };
         storage.update_if(lock.stored.rvn, lock.stored.owner, new_stored)
@@ -90,7 +114,7 @@ pub fn release<S: VerifiedLockStorage>(
     match outcome {
         Ok(()) => Ok(true),
         Err(StorageError::ConditionalCheckFailed) => {
-            if best_effort {
+            if opts.best_effort {
                 Ok(false)
             } else {
                 Err(ReleaseError::OwnershipLost)
