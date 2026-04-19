@@ -215,46 +215,159 @@ theorem release_refines
       apply stutter
       rw [hEnsures.2]
     | true =>
-      -- Successful release. Sub-case on whether `lock.stored.key = primaryKey`.
+      -- Successful release. Unpack the `.ok true` hypothesis.
+      rw [hr, hDid] at hEnsures
+      obtain ⟨hPreCAS, hPost⟩ := hEnsures
+      obtain ⟨slPre, hPreEntry, hOwnerEq, hRvnEq⟩ := hPreCAS
+      -- Sub-case on whether `lock.stored.key = primaryKey`.
       by_cases hKey : (lock.stored).key = primaryKey
-      · -- Primary-key release: fire the Leslie `sendReleaseReq; processRelease;
-        -- recvReleaseResp` sub-trace. Deferred to continuation — needs the
-        -- state-construction and gate-discharge work outlined in the TODO
-        -- below.
-        --
-        -- TODO(Phase 2 continuation — §6 Obligation 3 `.ok true` subcase):
-        --   The sub-trace construction is:
-        --     Star.step ⟨sendReleaseReq p, …⟩
-        --       (Star.step ⟨processRelease p token, …⟩
-        --         (Star.single ⟨recvReleaseResp p token, …⟩))
-        --   with `p = ownerToFinN n hn lock.stored.owner` and
-        --   `token = rvnToNat lock.stored.rvn`. Gates:
-        --     * `sendReleaseReq` — unguarded (always fires).
-        --     * `processRelease` — needs
-        --         - `Msg.releaseReq p token ∈ network`: provided by
-        --           the `sendReleaseReq` step's transition.
-        --         - `lockHolder = some p ∧ leaseActive = true`:
-        --           follows from `hSim.holder_eq` + the pre-state having
-        --           a non-released entry at `primaryKey` with owner
-        --           `lock.stored.owner` and rvn `lock.stored.rvn`
-        --           (needed pre-cond — not currently in the release
-        --           contract; must be lifted from the CAS semantics of
-        --           `update_if` / `delete_if` or added as a
-        --           `release_contract` strengthening).
-        --         - `token + 1 = nextToken`: from
-        --           `hSim.nextToken_coherence` applied to that entry.
-        --     * `recvReleaseResp` — gates are
-        --         `releaseResp p token ∈ network` (from processRelease),
-        --         `myToken p = token` (from `hSim.token_eq`), and
-        --         `∀ t, Msg.heartbeatResp p t ∉ network` (vacuous via
-        --         `hSim.no_msg_in_network`).
-        --   Rebuilding `SimRelV2` on the post-state: the `processRelease`
-        --   transition sets `lockHolder := none` and `leaseActive := false`;
-        --   `rustHolder rPost = none` (either `¬ rPost.items.dom key`
-        --   giving `none` branch of `rustHolder`, or `isReleased = true`
-        --   giving the same). `nextToken_coherence` is vacuously true
-        --   when `rustHolder rPost = none`.
-        sorry
+      · -- Primary-key release. Derive `rustHolder rPost = none` from `hPost`:
+        -- either the delete branch (no entry) or the soft-release branch
+        -- (entry with `isReleased = true`), in both cases
+        -- `rustHolder rPost = none`.
+        have hRustPost : rustHolder rPost = none := by
+          unfold rustHolder
+          by_cases hDel : opts.deleteOnRelease = true
+          · -- delete branch: `¬ rPost.items.dom (lock.stored).key`.
+            simp only [hDel, if_true] at hPost
+            rw [hKey] at hPost
+            unfold StorageMap.dom at hPost
+            cases hx : rPost.items primaryKey with
+            | none => rfl
+            | some sl =>
+              exfalso; apply hPost; rw [hx]; rfl
+          · -- soft-release branch.
+            simp only [hDel] at hPost
+            rw [hKey] at hPost
+            obtain ⟨_, slPost, hPostEntry, hPostReleased, _, _⟩ := hPost
+            cases hx : rPost.items primaryKey with
+            | none => rfl
+            | some sl =>
+              rw [hx] at hPostEntry
+              have hslEq : sl = slPost := by injection hPostEntry
+              subst hslEq
+              simp [hPostReleased]
+        -- Sub-case on whether pre-state's primaryKey entry is "active".
+        by_cases hActive : slPre.isReleased = true
+        · -- Pre-state entry already soft-released → `rustHolder rPre = none`
+          -- → `mPre.lockHolder = none`. Leslie stutters.
+          refine ⟨mPre, Star.refl, ?_⟩
+          have hRustPre : rustHolder rPre = none := by
+            unfold rustHolder
+            rw [hKey] at hPreEntry
+            rw [hPreEntry]
+            simp [hActive]
+          refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_⟩
+          · rw [hRustPost]
+            have := hSim.holder_eq; rw [hRustPre] at this; exact this
+          · intro sl hSl; rw [hRustPost] at hSl; cases hSl
+          · rw [hRustPost]
+            have := hSim.leaseActive_eq; rw [hRustPre] at this; exact this
+          · intro sl hSl; rw [hRustPost] at hSl; cases hSl
+        · -- Pre-state entry is active (not released). Fire the three-step
+          -- Leslie sub-trace. Under `hSim.holder_eq` + `leaseActive_eq` +
+          -- `token_eq` + `nextToken_coherence`, all gates discharge.
+          have hReleasedFalse : slPre.isReleased = false := by
+            cases hxx : slPre.isReleased
+            · rfl
+            · exact absurd hxx hActive
+          -- `rustHolder rPre = some slPre`
+          have hRustPre : rustHolder rPre = some slPre := by
+            unfold rustHolder
+            rw [hKey] at hPreEntry
+            rw [hPreEntry]
+            simp [hReleasedFalse]
+          -- Leslie principal + token.
+          let p : Fin n := ownerToFinN n hn slPre.owner
+          let token : Nat := rvnToNat slPre.rvn
+          -- Derive SimRelV2 properties for p and token.
+          have hHolder : mPre.lockHolder = some p := by
+            have := hSim.holder_eq
+            rw [hRustPre] at this
+            exact this
+          have hLeaseActive : mPre.leaseActive = true := by
+            have := hSim.leaseActive_eq
+            rw [hRustPre] at this
+            simp at this
+            exact this
+          have hMyToken : mPre.myToken p = token := hSim.token_eq slPre hRustPre
+          have hNextTok : token + 1 = mPre.nextToken :=
+            hSim.nextToken_coherence slPre hRustPre
+          -- Build the three intermediate abstract states.
+          let m1 : MsgLeaseState n :=
+            { mPre with network := mPre.network ++ [Msg.releaseReq p token] }
+          let m2 : MsgLeaseState n :=
+            { m1 with
+              lockHolder := none
+              leaseActive := false
+              network := m1.network.erase (Msg.releaseReq p token) ++
+                [Msg.releaseResp p token] }
+          let m3 : MsgLeaseState n :=
+            { m2 with
+              believesLeader := fun q => if q = p then false else m2.believesLeader q
+              network := m2.network.erase (Msg.releaseResp p token) }
+          -- Build the three step witnesses separately with explicit types.
+          have hStep1 : (msgLeaseSpec n).toSpec.next mPre m1 := by
+            refine ⟨MsgLeaseAction.sendReleaseReq p, trivial, ?_⟩
+            -- Transition: s' = { s with network := s.network ++ [releaseReq p (s.myToken p)] }
+            show m1 = { mPre with network := mPre.network ++ [Msg.releaseReq p (mPre.myToken p)] }
+            rw [hMyToken]
+          have hStep2 : (msgLeaseSpec n).toSpec.next m1 m2 := by
+            refine ⟨MsgLeaseAction.processRelease p token, ?_, ?_⟩
+            · -- Gate.
+              refine ⟨?_, ?_, ?_, ?_⟩
+              · show Msg.releaseReq p token ∈ mPre.network ++ [Msg.releaseReq p token]
+                exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+              · exact hHolder
+              · exact hLeaseActive
+              · exact hNextTok
+            · rfl
+          have hStep3 : (msgLeaseSpec n).toSpec.next m2 m3 := by
+            refine ⟨MsgLeaseAction.recvReleaseResp p token, ?_, ?_⟩
+            · -- Gate.
+              refine ⟨?_, ?_, ?_⟩
+              · show Msg.releaseResp p token ∈
+                    m1.network.erase (Msg.releaseReq p token) ++
+                      [Msg.releaseResp p token]
+                exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+              · exact hMyToken
+              · intro t hmem
+                simp only [show m2.network =
+                    m1.network.erase (Msg.releaseReq p token) ++
+                      [Msg.releaseResp p token] from rfl] at hmem
+                have h1 : m1.network.erase (Msg.releaseReq p token) = [] := by
+                  show (mPre.network ++ [Msg.releaseReq p token]).erase
+                       (Msg.releaseReq p token) = []
+                  rw [hSim.network_clean, List.nil_append]
+                  simp
+                rw [h1] at hmem
+                simp at hmem
+            · rfl
+          refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
+          · -- SimRelV2 on rPost and m3.
+            -- `hRustPost : rustHolder rPost = none` is already in scope from
+            -- the outer hypothesis-derivation block above.
+            refine ⟨?_, ?_, ?_, ?_, ?_⟩
+            · -- network_clean: m3.network = [].
+              show m2.network.erase (Msg.releaseResp p token) = []
+              -- m2.network = m1.network.erase (releaseReq) ++ [releaseResp]
+              -- = [] ++ [releaseResp] = [releaseResp].
+              have hm1 : m1.network = mPre.network ++ [Msg.releaseReq p token] := rfl
+              have hm1_erase : m1.network.erase (Msg.releaseReq p token) = [] := by
+                rw [hm1, hSim.network_clean, List.nil_append]
+                simp
+              show (m1.network.erase (Msg.releaseReq p token) ++
+                      [Msg.releaseResp p token]).erase (Msg.releaseResp p token) = []
+              rw [hm1_erase, List.nil_append]
+              simp
+            · -- holder_eq: m3.lockHolder = none matches rustHolder rPost = none.
+              rw [hRustPost]
+            · -- token_eq: vacuously — no holder.
+              intro sl hSl; rw [hRustPost] at hSl; cases hSl
+            · -- leaseActive_eq: m3.leaseActive = false matches rustHolder rPost = none.
+              rw [hRustPost]
+            · -- nextToken_coherence: vacuously — no holder.
+              intro sl hSl; rw [hRustPost] at hSl; cases hSl
       · -- Non-primary-key release: the frame clause gives
         -- `rPost.items primaryKey = rPre.items primaryKey`, so this is a
         -- Leslie stutter.
