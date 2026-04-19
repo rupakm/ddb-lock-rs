@@ -9,3 +9,6 @@ proptest-regressions/
 # Verus emit-lean VIR pre-polymorphization dumps are multi-MB and not needed
 # for the Lean refinement proof. The other generated/ artifacts ARE committed.
 lean-bridge/generated/pre_poly.sst.vir
+
+# Lake build directory — per-user, reproducible from lakefile + lake-manifest.
+lean-bridge/.lake/
