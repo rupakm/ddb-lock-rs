@@ -114,7 +114,7 @@ theorem acquire_refines
     rw [hEnsures]
   | ok item =>
     rw [hr] at hEnsures
-    obtain ⟨_hDom, hPostEntry, hKeyOpts, hOwner, hReleasedFalse, _hAcqAt,
+    obtain ⟨_hDom, hPostEntry, hKeyOpts, _hOwner, hReleasedFalse, _hAcqAt,
             _hRvnFresh, _hRvnUsedPost, hPreState⟩ := hEnsures
     -- Apply `hBridge` to get `rvnToNat item.stored.rvn = mPre.nextToken`.
     have hBridgeApp : rvnToNat item.stored.rvn = mPre.nextToken := hBridge item hr
@@ -148,7 +148,7 @@ theorem acquire_refines
         have := hSim.holder_eq
         rw [hRustPre] at this
         exact this
-      have hLeaseActivePre : mPre.leaseActive = false := by
+      have _hLeaseActivePre : mPre.leaseActive = false := by
         have := hSim.leaseActive_eq
         rw [hRustPre] at this
         simpa using this
