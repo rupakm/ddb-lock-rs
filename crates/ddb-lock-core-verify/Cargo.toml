@@ -27,6 +27,10 @@ ddb-lock-core = { path = "../ddb-lock-core" }
 # ddb-lock-dynamodb pulled in for Phase 1.7 C2 — the VerifiedDynamoDbStorage
 # wrapper's external_body methods delegate to the real AWS impl.
 ddb-lock-dynamodb = { path = "../ddb-lock-dynamodb" }
+# ddb-lock-memory pulled in for Phase 1.7 C1 — the VerifiedMemStorage
+# wrapper proves an impl of VerifiedLockStorage against the real in-memory
+# backend.
+ddb-lock-memory = { path = "../ddb-lock-memory" }
 uuid.workspace = true
 # Direct path deps (not workspace-inherited). Workspace inheritance of
 # `vstd`/`verus_builtin_macros` triggers a build error in the verus driver;

@@ -27,3 +27,4 @@ pub mod rvn;
 pub mod storage;
 pub mod protocol;
 pub mod dynamodb_impl;
+pub mod mem_impl;
