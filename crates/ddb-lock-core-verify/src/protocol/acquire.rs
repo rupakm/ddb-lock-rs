@@ -105,8 +105,8 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
     ensures
         match r {
             Err(_) => storage.ghost_items() == old(storage).ghost_items()
-                   && storage.ghost_next_lease_token()
-                      == old(storage).ghost_next_lease_token(),
+                   && (forall |k: LockKey| #[trigger] storage.ghost_next_lease_token_at(k)
+                        == old(storage).ghost_next_lease_token_at(k)),
             Ok(_) => true,
         },
         match r {
@@ -117,12 +117,17 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
                      && item.stored.lease_duration == opts.lease_duration
                      && item.stored.is_released == false
                      && item.acquired_at == now
-                     // Ghost counter: new row carries the pre-call counter
-                     // as its lease_token stamp, and the counter bumps by one.
+                     // Per-key ghost counter: new row carries the pre-call
+                     // counter at opts.key as its lease_token stamp, and
+                     // the counter at opts.key bumps by one. Non-target
+                     // keys' counters are preserved.
                      && item.stored.lease_token@
-                        == old(storage).ghost_next_lease_token()
-                     && storage.ghost_next_lease_token()
-                        == old(storage).ghost_next_lease_token() + 1,
+                        == old(storage).ghost_next_lease_token_at(opts.key)
+                     && storage.ghost_next_lease_token_at(opts.key)
+                        == old(storage).ghost_next_lease_token_at(opts.key) + 1
+                     && (forall |k: LockKey| k != opts.key
+                            ==> #[trigger] storage.ghost_next_lease_token_at(k)
+                                == old(storage).ghost_next_lease_token_at(k)),
             Err(_) => true,
         },
         match r {
@@ -137,7 +142,7 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
 
         Ok(None) => {
             let fresh_rvn = gen.fresh();
-            let lease_token: Ghost<nat> = Ghost(storage.ghost_next_lease_token());
+            let lease_token: Ghost<nat> = Ghost(storage.ghost_next_lease_token_at(opts.key));
             let new_lock = build_new(&opts.key, owner, fresh_rvn, opts, lease_token);
             match storage.put_if_absent(&new_lock) {
                 Ok(()) => Ok(LockItem {
@@ -153,7 +158,7 @@ pub fn acquire_nonblock<S: VerifiedLockStorage>(
 
         Ok(Some(existing)) if existing.is_released => {
             let fresh_rvn = gen.fresh();
-            let lease_token: Ghost<nat> = Ghost(storage.ghost_next_lease_token());
+            let lease_token: Ghost<nat> = Ghost(storage.ghost_next_lease_token_at(opts.key));
             let new_lock = build_takeover(owner, fresh_rvn, &existing, opts, lease_token);
             match storage.update_if(
                 &existing.rvn,
@@ -189,8 +194,8 @@ pub fn acquire_blocking<S: VerifiedLockStorage, C: VerifiedClock>(
     ensures
         match r {
             Err(_) => storage.ghost_items() == old(storage).ghost_items()
-                   && storage.ghost_next_lease_token()
-                      == old(storage).ghost_next_lease_token(),
+                   && (forall |k: LockKey| #[trigger] storage.ghost_next_lease_token_at(k)
+                        == old(storage).ghost_next_lease_token_at(k)),
             Ok(_) => true,
         },
         match r {
@@ -212,8 +217,8 @@ pub fn acquire_blocking<S: VerifiedLockStorage, C: VerifiedClock>(
     loop
         invariant
             storage.ghost_items() == old(storage).ghost_items(),
-            storage.ghost_next_lease_token()
-                == old(storage).ghost_next_lease_token(),
+            forall |k: LockKey| #[trigger] storage.ghost_next_lease_token_at(k)
+                == old(storage).ghost_next_lease_token_at(k),
             old(gen).used@.subset_of(gen.used@),
         decreases max_iters - iter,
     {

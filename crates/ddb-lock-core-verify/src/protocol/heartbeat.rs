@@ -64,8 +64,8 @@ pub fn heartbeat<S: VerifiedLockStorage>(
     ensures
         match r {
             Err(_) => storage.ghost_items() == old(storage).ghost_items()
-                   && storage.ghost_next_lease_token()
-                      == old(storage).ghost_next_lease_token(),
+                   && (forall |k: LockKey| #[trigger] storage.ghost_next_lease_token_at(k)
+                        == old(storage).ghost_next_lease_token_at(k)),
             Ok(()) => true,
         },
         match r {
@@ -85,13 +85,14 @@ pub fn heartbeat<S: VerifiedLockStorage>(
                    && option_vec_u8_eq(lock.stored.data,
                         apply_new_data_choice(old(lock).stored.data, opts.new_data))
                    && lock.acquired_at == now
-                   // Ghost counter & lease_token stamp preservation
-                   // (Phase 3 soundness fix). Heartbeat rotates the RVN but
-                   // does NOT bump the counter; the outgoing lock's
-                   // lease_token equals the pre-call lock's lease_token.
+                   // Per-key ghost counter & lease_token stamp preservation
+                   // (Phase 3 soundness fix + multi-key lift). Heartbeat
+                   // rotates the RVN but does NOT bump any counter; the
+                   // outgoing lock's lease_token equals the pre-call lock's
+                   // lease_token.
                    && lock.stored.lease_token == old(lock).stored.lease_token
-                   && storage.ghost_next_lease_token()
-                      == old(storage).ghost_next_lease_token(),
+                   && (forall |k: LockKey| #[trigger] storage.ghost_next_lease_token_at(k)
+                        == old(storage).ghost_next_lease_token_at(k)),
             Err(_) => stored_lock_eq(lock.stored, old(lock).stored)
                    && lock.acquired_at == old(lock).acquired_at,
         },

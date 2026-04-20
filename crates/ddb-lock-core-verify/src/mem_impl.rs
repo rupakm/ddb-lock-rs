@@ -195,13 +195,16 @@ pub assume_specification [MemStorage::new]() -> MemStorage;
 /// view that `ghost_items()` returns. The real HashMap inside `inner` is
 /// required (by audit of the shim bodies) to agree with this ghost view.
 ///
-/// `next_lease_token: Ghost<nat>` is the monotonic lease-token counter
-/// exposed via `ghost_next_lease_token()` (Phase 3 soundness fix). Each
-/// successful `put_if_absent` or takeover `update_if` bumps it by one.
+/// `next_lease_token: Ghost<Map<LockKey, nat>>` is the per-key monotonic
+/// lease-token counter exposed via `ghost_next_lease_token_at(k)` (Phase 3
+/// soundness fix + multi-key lift). Each successful `put_if_absent` or
+/// takeover `update_if` bumps the counter at the target key only; all
+/// other keys' counters are preserved. Keys not present in the map
+/// default to `0` via `get_or_default`.
 pub struct VerifiedMemStorage {
     pub inner: MemStorage,
     pub items: Ghost<Map<LockKey, StoredLock>>,
-    pub next_lease_token: Ghost<nat>,
+    pub next_lease_token: Ghost<Map<LockKey, nat>>,
 }
 
 impl VerifiedMemStorage {
@@ -212,12 +215,12 @@ impl VerifiedMemStorage {
     pub fn new() -> (r: Self)
         ensures
             r.ghost_items() == Map::<LockKey, StoredLock>::empty(),
-            r.ghost_next_lease_token() == 0nat,
+            forall |k: LockKey| #[trigger] r.ghost_next_lease_token_at(k) == 0nat,
     {
         Self {
             inner: MemStorage::new(),
             items: Ghost(Map::empty()),
-            next_lease_token: Ghost(0nat),
+            next_lease_token: Ghost(Map::empty()),
         }
     }
 
@@ -313,8 +316,12 @@ impl VerifiedLockStorage for VerifiedMemStorage {
         self.items@
     }
 
-    open spec fn ghost_next_lease_token(&self) -> nat {
-        self.next_lease_token@
+    open spec fn ghost_next_lease_token_at(&self, k: LockKey) -> nat {
+        if self.next_lease_token@.dom().contains(k) {
+            self.next_lease_token@[k]
+        } else {
+            0nat
+        }
     }
 
     fn get(&self, key: &LockKey) -> (r: Result<Option<StoredLock>, StorageError>) {
@@ -322,14 +329,16 @@ impl VerifiedLockStorage for VerifiedMemStorage {
     }
 
     fn put_if_absent(&mut self, item: &StoredLock) -> (r: Result<(), StorageError>) {
-        // Trait `requires`: `item.lease_token@ == self.ghost_next_lease_token()`.
-        // This lets us step the ghost counter by one on success and know
-        // the inserted row's stamp equals the pre-counter.
+        // Trait `requires`:
+        //   `item.lease_token@ == self.ghost_next_lease_token_at(item.key)`.
+        // This lets us step the per-key counter at `item.key` by one on
+        // success and know the inserted row's stamp equals the pre-counter.
         match do_put_if_absent(self, item) {
             Ok(()) => {
                 proof {
                     self.items@ = self.items@.insert(item.key, *item);
-                    self.next_lease_token@ = self.next_lease_token@ + 1;
+                    let new_val = self.ghost_next_lease_token_at(item.key) + 1;
+                    self.next_lease_token@ = self.next_lease_token@.insert(item.key, new_val);
                 }
                 Ok(())
             }
@@ -345,7 +354,7 @@ impl VerifiedLockStorage for VerifiedMemStorage {
         new: &StoredLock,
     ) -> (r: Result<(), StorageError>) {
         // Trait `requires` encodes the takeover-vs-preserve dichotomy:
-        //   expect_is_released=true  ⇒ new.lease_token@ == old(self).counter (acquire)
+        //   expect_is_released=true  ⇒ new.lease_token@ == old(self).counter_at(new.key) (acquire)
         //   expect_is_released=false ⇒ new.lease_token@ == old(self).items[new.key].lease_token@
         //                              whenever the key is present & CAS would succeed
         //                              (heartbeat / soft-release)
@@ -359,7 +368,8 @@ impl VerifiedLockStorage for VerifiedMemStorage {
                 proof {
                     self.items@ = self.items@.insert(new.key, *new);
                     if expect_is_released {
-                        self.next_lease_token@ = self.next_lease_token@ + 1;
+                        let new_val = self.ghost_next_lease_token_at(new.key) + 1;
+                        self.next_lease_token@ = self.next_lease_token@.insert(new.key, new_val);
                     }
                 }
                 Ok(())
@@ -395,7 +405,7 @@ pub fn smoke_put_through_trait<S: VerifiedLockStorage>(
     item: &StoredLock,
 ) -> (r: Result<(), StorageError>)
     requires
-        item.lease_token@ == old(storage).ghost_next_lease_token(),
+        item.lease_token@ == old(storage).ghost_next_lease_token_at(item.key),
     ensures match r {
         Ok(()) => storage.ghost_items().dom().contains(item.key)
                && stored_lock_eq(storage.ghost_items()[item.key], *item),

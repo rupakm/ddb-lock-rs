@@ -123,11 +123,11 @@ impl VerifiedLockStorage for VerifiedDynamoDbStorage {
     /// call; it only knows what the trait ensures stipulate.
     uninterp spec fn ghost_items(&self) -> Map<LockKey, StoredLock>;
 
-    /// Uninterpreted ghost counter for the lease-token stamp. Like
-    /// `ghost_items`, the body of each mutating method is
+    /// Uninterpreted per-key ghost counter for the lease-token stamp.
+    /// Like `ghost_items`, the body of each mutating method is
     /// `external_body` — the trait ensures are the axiomatized contract
     /// and the DynamoDB API docs are the trust edge.
-    uninterp spec fn ghost_next_lease_token(&self) -> nat;
+    uninterp spec fn ghost_next_lease_token_at(&self, k: LockKey) -> nat;
 
     #[verifier::external_body]
     fn get(&self, key: &LockKey) -> (r: Result<Option<StoredLock>, StorageError>)

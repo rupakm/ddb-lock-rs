@@ -166,36 +166,46 @@ impl LockItem {
 /// `ddb_lock_core::storage::LockStorage`. Ensures use `stored_lock_eq`
 /// where structural `==` on `StoredLock` would fail (see plan Blocker 2).
 ///
-/// # Ghost lease-token counter (Phase 3 soundness fix)
+/// # Ghost lease-token counter (Phase 3 soundness fix, multi-key lift)
 ///
-/// The `ghost_next_lease_token` spec fn reports the current value of a
-/// monotonic counter that every `put_if_absent` and every takeover
-/// `update_if` bumps. It is a pure ghost — it has no runtime
-/// representation and is not observable from production code.
+/// The `ghost_next_lease_token_at(k)` spec fn reports the current value
+/// of a monotonic counter *per lock key*. Every `put_if_absent` and every
+/// takeover `update_if` bumps the counter at the target key and leaves
+/// all other keys' counters untouched. It is a pure ghost — it has no
+/// runtime representation and is not observable from production code.
 ///
 /// The counter serves as the bridge to Leslie's `nextToken`: the Lean
 /// refinement layer defines `StoredLock.leaseToken = sl.lease_token@`
 /// as a field projection and proves `SimRelV2.nextToken_coherence` as
-/// a provable theorem rather than an axiom. Every successful acquire
-/// stamps its new `StoredLock` with `lease_token = old_counter`, and
-/// every successful heartbeat preserves the incoming lock's
-/// `lease_token` under rotation, so the counter and the stored stamp
-/// track `nextToken` and the active holder's token respectively.
+/// a provable theorem rather than an axiom. Every successful acquire at
+/// key `k` stamps its new `StoredLock` with `lease_token = old_counter_at_k`,
+/// and every successful heartbeat preserves the incoming lock's
+/// `lease_token` under rotation.
 ///
 /// Heartbeat's `update_if` must NOT bump the counter (so
 /// `nextToken` is preserved under Leslie's `processHeartbeat`), while
-/// acquire's takeover `update_if` MUST bump it. We distinguish the
-/// two with the `takeover: Ghost<bool>` flag — spec-only; the
-/// runtime path is identical for both callers.
+/// acquire's takeover `update_if` MUST bump it at its target key. We
+/// distinguish the two with the `takeover: Ghost<bool>` flag — spec-only;
+/// the runtime path is identical for both callers.
+///
+/// # Multi-key lift (2026-04-19)
+///
+/// The counter was previously a single `nat` shared across all keys.
+/// This worked for the single-key refinement but forced a `primaryKey`
+/// axiom on the Lean side. With the per-key counter the Lean refinement
+/// generalises to `∀ k, ddb_lock_rs_writes_serialized_at k` — each key
+/// carries its own independent Leslie-state image.
 pub trait VerifiedLockStorage {
     spec fn ghost_items(&self) -> Map<LockKey, StoredLock>;
 
-    /// Monotonic ghost counter used to stamp fresh `StoredLock.lease_token`
-    /// values. Incremented by one on every successful `put_if_absent`
-    /// and every successful `update_if` with `takeover = true`
-    /// (i.e. acquire's takeover path). Preserved by `update_if` with
-    /// `takeover = false` (heartbeat) and by `delete_if` / `get`.
-    spec fn ghost_next_lease_token(&self) -> nat;
+    /// Per-key monotonic ghost counter used to stamp fresh
+    /// `StoredLock.lease_token` values. Incremented by one on every
+    /// successful `put_if_absent` and every successful `update_if` with
+    /// `takeover = true` at the target key (i.e. acquire's takeover
+    /// path). All non-target keys' counters are preserved. Preserved
+    /// by `update_if` with `takeover = false` (heartbeat) and by
+    /// `delete_if` / `get` at every key.
+    spec fn ghost_next_lease_token_at(&self, k: LockKey) -> nat;
 
     fn get(&self, key: &LockKey) -> (r: Result<Option<StoredLock>, StorageError>)
         ensures match r {
@@ -207,12 +217,12 @@ pub trait VerifiedLockStorage {
         };
 
     fn put_if_absent(&mut self, item: &StoredLock) -> (r: Result<(), StorageError>)
-        // The caller must stamp `item` with the current counter value;
-        // this binds the ghost invariant that a row's `lease_token`
-        // equals the value of `ghost_next_lease_token` at the time
-        // the row was installed.
+        // The caller must stamp `item` with the current counter value
+        // at its key; this binds the ghost invariant that a row's
+        // `lease_token` equals the value of the per-key counter at the
+        // time the row was installed.
         requires
-            item.lease_token@ == old(self).ghost_next_lease_token(),
+            item.lease_token@ == old(self).ghost_next_lease_token_at(item.key),
         ensures match r {
             Ok(()) => !old(self).ghost_items().dom().contains(item.key)
                    && self.ghost_items().dom().contains(item.key)
@@ -221,15 +231,20 @@ pub trait VerifiedLockStorage {
                         ==> k == item.key
                          || (old(self).ghost_items().dom().contains(k)
                           && self.ghost_items()[k] == old(self).ghost_items()[k]))
-                   // Ghost counter: the counter bumps by one.
-                   && self.ghost_next_lease_token()
-                      == old(self).ghost_next_lease_token() + 1,
+                   // Per-key counter: bump at item.key, preserve elsewhere.
+                   && self.ghost_next_lease_token_at(item.key)
+                      == old(self).ghost_next_lease_token_at(item.key) + 1
+                   && (forall |k: LockKey| k != item.key
+                        ==> #[trigger] self.ghost_next_lease_token_at(k)
+                            == old(self).ghost_next_lease_token_at(k)),
             Err(StorageError::ConditionalCheckFailed) =>
                 old(self).ghost_items().dom().contains(item.key)
              && self.ghost_items() == old(self).ghost_items()
-             && self.ghost_next_lease_token() == old(self).ghost_next_lease_token(),
+             && (forall |k: LockKey| #[trigger] self.ghost_next_lease_token_at(k)
+                    == old(self).ghost_next_lease_token_at(k)),
             Err(_) => self.ghost_items() == old(self).ghost_items()
-                   && self.ghost_next_lease_token() == old(self).ghost_next_lease_token(),
+                   && (forall |k: LockKey| #[trigger] self.ghost_next_lease_token_at(k)
+                        == old(self).ghost_next_lease_token_at(k)),
         };
 
     fn update_if(
@@ -244,12 +259,13 @@ pub trait VerifiedLockStorage {
         // for the E1 fix — and the ghost counter semantics here:
         //
         //   * expect_is_released = true  ⇒ acquire's takeover path:
-        //     pre-state row has `is_released = true`; we bump the counter
-        //     by one and require `new.lease_token == old.counter`.
+        //     pre-state row has `is_released = true`; we bump the
+        //     counter *at new.key* by one (and preserve elsewhere) and
+        //     require `new.lease_token == old.counter_at_new.key`.
         //
         //   * expect_is_released = false ⇒ heartbeat / soft-release path:
-        //     pre-state row has `is_released = false`; we preserve the
-        //     counter and require the stamp to equal the pre-row's
+        //     pre-state row has `is_released = false`; we preserve all
+        //     counters and require the stamp to equal the pre-row's
         //     (when the CAS would succeed, i.e. rvn + owner + released
         //     all match).
         //
@@ -259,7 +275,7 @@ pub trait VerifiedLockStorage {
         // (E1) provable from the contract alone.
         requires
             if expect_is_released {
-                new.lease_token@ == old(self).ghost_next_lease_token()
+                new.lease_token@ == old(self).ghost_next_lease_token_at(new.key)
             } else {
                 old(self).ghost_items().dom().contains(new.key)
                  && old(self).ghost_items()[new.key].rvn == *expect_rvn
@@ -280,25 +296,28 @@ pub trait VerifiedLockStorage {
                         ==> k == new.key
                          || (old(self).ghost_items().dom().contains(k)
                           && self.ghost_items()[k] == old(self).ghost_items()[k]))
-                  // Ghost counter behavior depends on expect_is_released:
-                  //   true  ⇒ acquire takeover path: bump counter
-                  //           (new.lease_token@ already ==
-                  //           old.counter per the `requires`).
+                  // Per-key counter behavior depends on expect_is_released:
+                  //   true  ⇒ acquire takeover path: bump at new.key,
+                  //           preserve elsewhere.
                   //   false ⇒ heartbeat / soft-release preserve path:
-                  //           counter unchanged (and new.lease_token
-                  //           matches the pre-row's).
+                  //           all counters unchanged.
                   && (if expect_is_released {
-                        self.ghost_next_lease_token()
-                           == old(self).ghost_next_lease_token() + 1
+                        self.ghost_next_lease_token_at(new.key)
+                           == old(self).ghost_next_lease_token_at(new.key) + 1
                       } else {
-                        self.ghost_next_lease_token()
-                           == old(self).ghost_next_lease_token()
-                      }),
+                        self.ghost_next_lease_token_at(new.key)
+                           == old(self).ghost_next_lease_token_at(new.key)
+                      })
+                  && (forall |k: LockKey| k != new.key
+                        ==> #[trigger] self.ghost_next_lease_token_at(k)
+                            == old(self).ghost_next_lease_token_at(k)),
             Err(StorageError::ConditionalCheckFailed) =>
                 self.ghost_items() == old(self).ghost_items()
-             && self.ghost_next_lease_token() == old(self).ghost_next_lease_token(),
+             && (forall |k: LockKey| #[trigger] self.ghost_next_lease_token_at(k)
+                    == old(self).ghost_next_lease_token_at(k)),
             Err(_) => self.ghost_items() == old(self).ghost_items()
-                   && self.ghost_next_lease_token() == old(self).ghost_next_lease_token(),
+                   && (forall |k: LockKey| #[trigger] self.ghost_next_lease_token_at(k)
+                        == old(self).ghost_next_lease_token_at(k)),
         };
 
     fn delete_if(
@@ -316,12 +335,15 @@ pub trait VerifiedLockStorage {
                         ==> k != *key
                          && old(self).ghost_items().dom().contains(k)
                          && self.ghost_items()[k] == old(self).ghost_items()[k])
-                  && self.ghost_next_lease_token() == old(self).ghost_next_lease_token(),
+                  && (forall |k: LockKey| #[trigger] self.ghost_next_lease_token_at(k)
+                        == old(self).ghost_next_lease_token_at(k)),
             Err(StorageError::ConditionalCheckFailed) =>
                 self.ghost_items() == old(self).ghost_items()
-             && self.ghost_next_lease_token() == old(self).ghost_next_lease_token(),
+             && (forall |k: LockKey| #[trigger] self.ghost_next_lease_token_at(k)
+                    == old(self).ghost_next_lease_token_at(k)),
             Err(_) => self.ghost_items() == old(self).ghost_items()
-                   && self.ghost_next_lease_token() == old(self).ghost_next_lease_token(),
+                   && (forall |k: LockKey| #[trigger] self.ghost_next_lease_token_at(k)
+                        == old(self).ghost_next_lease_token_at(k)),
         };
 }
 

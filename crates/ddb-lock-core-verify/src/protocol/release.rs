@@ -52,10 +52,10 @@ pub fn release<S: VerifiedLockStorage>(
     ensures
         match r {
             Err(_) => storage.ghost_items() == old(storage).ghost_items()
-                   && storage.ghost_next_lease_token()
-                      == old(storage).ghost_next_lease_token(),
-            Ok(_) => storage.ghost_next_lease_token()
-                      == old(storage).ghost_next_lease_token(),
+                   && (forall |k: LockKey| #[trigger] storage.ghost_next_lease_token_at(k)
+                        == old(storage).ghost_next_lease_token_at(k)),
+            Ok(_) => forall |k: LockKey| #[trigger] storage.ghost_next_lease_token_at(k)
+                        == old(storage).ghost_next_lease_token_at(k),
         },
 
         // V5 hard-delete: Ok(true) + delete=true → entry removed.
