@@ -780,8 +780,90 @@ and Lean. Expected landing window: before any attempt to scale
 the methodology to a protocol with more than ~10 exec-function
 contracts.
 
-**Status.** Designed and committed to (2026-04-20). Implementation
-pending.
+**Status.** Core landing completed 2026-04-20 (primary deliverables
+1–6 of the implementation plan). Stretch goal 7 (mechanical discharge
+of the `theorem … := by sorry` stubs in `GeneratedStandalone.lean`)
+still open — pending stabilisation of the emit-lean typeclass story
+(Inhabited on opaque `VerusTy`, Decidable equality on Verus struct
+equality, Ghost wrapping). See below.
+
+##### Landing summary (2026-04-20)
+
+* **New file**: `lean-bridge/DdbLockBridge/VerusTranslation.lean`.
+  Contains the translation layer: six type-level translation
+  axioms (`translate{StoredLock,LockItem,LockKey,Rvn,OwnerName,
+  Instant}`), seven per-field projection commutation axioms
+  (`translate_StoredLock_{key,owner,rvn,isReleased,leaseToken}`,
+  `translate_LockItem_{stored,acquiredAt}`), and three per-function
+  generated-side contract axioms (`generated_acquire_ensures`,
+  `generated_heartbeat_ensures`, `generated_release_ensures`)
+  that are labelled trust edges into the matching
+  `theorem … := by sorry` stubs in `GeneratedStandalone.lean`.
+* **`VerusContracts.lean`**: the three hand-`axiom` declarations
+  (`acquire_contract`, `heartbeat_contract`, `release_contract`)
+  are replaced by documentation sections pointing to the new
+  theorem declarations in `VerusTranslation.lean`. The theorems
+  live under the same qualified names
+  (`DdbLockBridge.VerusContracts.{acquire,heartbeat,release}_contract`)
+  via namespace re-opening in the translation file, so downstream
+  consumers (`SimRel`, `Refinement`, `SoundnessCheck`) require
+  no source changes.
+* **`lakefile.lean`**: the `generated/` directory is now wired in
+  as an additional `lean_lib VerusGenerated` so `GeneratedBridge.lean`
+  compiles under `lake build`. Only `GeneratedBridge` is included
+  as a root — `GeneratedStandalone.lean` / `GeneratedVCs.lean` still
+  have unresolved typeclass issues that the emit-lean backend needs
+  to fix before those can be imported (`Inhabited (VerusTy "…")` and
+  friends — see `docs/retrospective-scaling.md` §1).
+* **Axiom count at top theorem**: unchanged at 23. As expected, and
+  explained in `docs/axiom-inventory.md` and in the per-commit
+  messages for this landing: the three contract theorems are
+  referenced by name in `RustStep` comments but their bodies are
+  carried as `hContract` hypothesis rather than invoked as proof
+  terms, so converting axiom → theorem does not perturb the
+  transitive axiom closure of `ddb_lock_rs_writes_serialized_at`.
+* **Trust-edge accounting**: three monolithic ~30-conjunct hand-
+  axioms are replaced by three generated-side contract axioms
+  (one per protocol function, labelled with the matching generated
+  theorem name) plus ~12 single-projection translation axioms.
+  Same trust content; point-wise auditable against the emit-lean
+  output. Paper framing per note 4: "we moved the trust boundary
+  to a smaller, structural surface."
+* **Regressions check**: `SoundnessCheck.lean` still fails to
+  compile for its three historical reasons; `cargo verus verify
+  -p ddb-lock-core-verify` unchanged at `18 verified, 0 errors`;
+  `lake build` clean on every commit in the landing sequence.
+
+##### Commit sequence (main branch)
+
+1. `2846a9f` — `feat(lean-bridge): wire GeneratedBridge into lakefile`
+   (step a — smoke test).
+2. `3195b44` — `feat(lean-bridge): add VerusTranslation.lean skeleton`
+   (step b — translation + generated-side axioms).
+3. `c1cdbe9` — `feat(lean-bridge): release_contract axiom → theorem`
+   (step c — smallest contract first).
+4. `38997b1` — `feat(lean-bridge): acquire_contract + heartbeat_contract to theorems`
+   (step d — remaining two).
+5. (this commit) — `docs(bridge-plan,axiom-inventory): record Flavor A landing`
+   (step e — documentation sync).
+
+##### Open work (stretch goal 7)
+
+The three `generated_*_ensures` axioms in `VerusTranslation.lean`
+are labelled trust edges pointing at the matching `theorem …  :=
+by sorry` stubs in `GeneratedStandalone.lean`. Once the emit-lean
+backend learns to synthesise (a) `Inhabited (VerusTy "…")` for the
+struct-carrier opaque types, (b) `Decidable equality` on Verus
+structs, and (c) `Ghost<_>` wrapping, the stubs in
+`GeneratedStandalone.lean` can be built and discharged mechanically
+(the bodies are in the shape the `decide` / `simp [spec_fn_defs]` /
+`unfold + rfl` family closes). At that point each
+`generated_*_ensures` axiom can be replaced by a one-line
+derivation from the corresponding discharged generated theorem via
+the `translate_*` projection axioms, and the per-function trust
+edge collapses to "the emit-lean toolchain is faithful" — which is
+the same trust edge Verus already stands on with its VIR → AIR →
+SMT path.
 
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 

@@ -1,16 +1,29 @@
 # Axiom inventory: `DdbLockBridge.Refinement.ddb_lock_rs_writes_serialized_at`
 
-**Generated**: multi-key lift landing, 2026-04-19 (superseding the
-E1 + Fix 2 snapshot below).
+**Generated**: §12 D3.5 Flavor A landing, 2026-04-20 (superseding the
+multi-key lift snapshot below).
 **Source**: `#print axioms DdbLockBridge.Refinement.ddb_lock_rs_writes_serialized_at`
 run in `/Users/rupak/Code/tla/ddb-lock-rs/lean-bridge/`.
 
 The top safety-transfer theorem depends on exactly **23 axioms**
-after the multi-key lift (down from 24 at E1 + Fix 2; the
-`primaryKey : LockKey` axiom is DELETED). The theorem is now
-quantified per-key: `∀ k : LockKey, ddb_lock_rs_writes_serialized_at k`.
+after Flavor A (unchanged in count from the multi-key lift, since
+the three pre-Flavor-A contract axioms were never referenced as
+proof terms — they were carried as `hContract` hypothesis bodies of
+`RustStep` constructors, so converting them from axioms to theorems
+does not perturb the top theorem's transitive axiom closure).
 
-## Summary table (multi-key lift, 2026-04-19)
+What **did** change at Flavor A landing is the trust-edge
+accounting: the three "implicit protocol contracts"
+(`acquire_contract`, `heartbeat_contract`, `release_contract`)
+that used to live as monolithic hand-axioms in `VerusContracts.lean`
+are now **theorems** in `DdbLockBridge.VerusTranslation`, each
+derived from exactly one `generated_*_ensures` axiom labeled as
+the translation-layer trust edge to the Verus-emitted Lean bridge
+(`lean-bridge/generated/GeneratedStandalone.lean`). See §
+["Trust-edge map after Flavor A"](#trust-edge-map-after-flavor-a)
+below.
+
+## Summary table (Flavor A, 2026-04-20)
 
 | Class | Count | Role | Tier per bridge-plan §5 |
 |---|---|---|---|
@@ -21,8 +34,73 @@ quantified per-key: `∀ k : LockKey, ddb_lock_rs_writes_serialized_at k`.
 | Type-level conversions | 1 | `ownerToFinN : OwnerName → Fin n` | Tier 1 modeling choice |
 | Bridge invariants | **0** | — (residual axiom eliminated) | — |
 | (implicit) DynamoDB `external_body` | see below | Below the cut | Single trust edge to AWS docs |
-| (implicit) Protocol contracts | 3 | `acquire_contract`, `heartbeat_contract`, `release_contract` | Verus + Z3 discharged |
+| (implicit) Protocol contracts | 3 | `generated_acquire_ensures`, `generated_heartbeat_ensures`, `generated_release_ensures` (in `VerusTranslation.lean`) | Verus + Z3 discharged via the emit-lean bridge |
 | **Total at top theorem** | **23** |  |  |
+
+## Trust-edge map after Flavor A
+
+Before Flavor A the three protocol contracts were single monolithic
+axioms in `VerusContracts.lean` (each ~15–30 conjuncts). After
+Flavor A the trust edges are split into two layers:
+
+1. **Three per-function generated-side axioms** (in
+   `DdbLockBridge.VerusTranslation`): `generated_acquire_ensures`,
+   `generated_heartbeat_ensures`, `generated_release_ensures`.
+   Each is a one-for-one restatement of the matching `theorem
+   … := by sorry` stub in `GeneratedStandalone.lean` expressed
+   over our domain types. The trust content per function is
+   unchanged; what is new is the explicit labeling as "generated
+   from Verus via the emit-lean bridge" — traceable to a single
+   named theorem in the generated file.
+2. **Per-field projection commutation axioms** (in
+   `DdbLockBridge.VerusTranslation`):
+   `translate_StoredLock_{key,owner,rvn,isReleased,leaseToken}`,
+   `translate_LockItem_{stored,acquiredAt}`, and type-level
+   translations `translate{StoredLock,LockItem,LockKey,Rvn,
+   OwnerName,Instant}`. Each is a single-projection trust edge.
+
+Neither of these two layers is transitively depended on by
+`ddb_lock_rs_writes_serialized_at`, because the refinement proof
+references the three contract theorems only by name in `RustStep`
+comments — the per-call `RustStep` constructors carry the
+contract body as an explicit `hContract : …` hypothesis rather
+than invoking the contract theorem as a proof term. (This pattern
+was already in place pre-Flavor A; Flavor A did not change it.)
+
+The axiom count at the top theorem therefore stays at 23. What
+did improve:
+
+* **Auditable trust surface**: three monolithic ~30-conjunct hand-
+  axioms are replaced by three generated-side axioms plus ~12
+  small per-field projection axioms. Each small axiom is a
+  single algebraic equation that can be checked point-wise
+  against a specific line of the emit-lean output. The paper
+  framing is "we moved the trust boundary to a smaller,
+  structural surface" (bridge-plan §12 D3.5, note 4).
+* **Explicit link to emit-lean**: the trust edges now have
+  names like `generated_acquire_ensures` that point directly
+  at `VerusStandalone.acquire_nonblock` in
+  `GeneratedStandalone.lean`. Stretch goal 7 of §12 D3.5 is to
+  discharge those `theorem … := by sorry` stubs mechanically
+  and replace each `generated_*_ensures` axiom with a one-line
+  derivation; once done, the trust edge collapses to the
+  Verus emit-lean toolchain itself.
+
+**Flavor A landing diff from multi-key lift snapshot**:
+
+* **-0 top-theorem axioms** (count unchanged at 23, as expected).
+* **+3 trust-edge axioms** in `VerusTranslation.lean`
+  (`generated_{acquire,heartbeat,release}_ensures`) — equivalent
+  to the three hand-axioms they replace.
+* **+12 single-projection trust-edge axioms** in
+  `VerusTranslation.lean` (the `translate_*` family). These
+  formalise the shape translation between the emit-lean output
+  and our domain types.
+* **-3 hand-axioms** in `VerusContracts.lean`
+  (`acquire_contract`, `heartbeat_contract`, `release_contract`
+  are now theorems). Net: these 3 big axioms → 3 small +
+  12 projection axioms; same trust content, point-wise
+  auditable.
 
 **Multi-key lift diff from E1 + Fix 2 snapshot**:
 
