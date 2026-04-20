@@ -45,30 +45,31 @@ uses `Star` for this (see `Leslie.Refinement`). -/
 
 /-- Statement of the acquire refinement obligation.
 
+    **Multi-key lift (2026-04-19)**: the theorem is now parameterised by
+    a key `k : LockKey`. For each `k`, the Rust trace refines a Leslie
+    trace tracking key `k`:
+      * `opts.key = k`: fire the three-step Leslie sub-trace (acquire
+        at k).
+      * `opts.key ≠ k`: frame clause ⇒ storage and counter at `k` are
+        unchanged ⇒ Leslie stutters at `mPre`.
+    The `hKeyPrim` hypothesis is gone; the `primaryKey` axiom is gone.
+
     **Phase 3 D (2026-04-19)**: the pre-existing `hBridge` hypothesis
     (`rvnToNat item.stored.rvn = mPre.nextToken`) is now **derivable**
     from the contract's ghost lease-token ensures plus
-    `SimRelV2.nextToken_counter`. Specifically:
-
-        item.stored.leaseToken = rPre.nextLeaseToken   -- from contract
-        rPre.nextLeaseToken    = mPre.nextToken        -- from hSim.nextToken_counter
-
-    so the hypothesis is eliminated and the proof switches to using
-    `item.stored.leaseToken` directly (matching `SimRelV2.token_eq`'s
-    new form). -/
+    `SimRelV2.nextToken_counter`. -/
 theorem acquire_refines
-    {n : Nat} (hn : n ≥ 1)
+    {n : Nat} (hn : n ≥ 1) (k : LockKey)
     (rPre rPost : RustState) (owner : OwnerName) (now : Instant)
     (opts : AcquireOptions) (result : AcquireResult)
     (mPre : MsgLeaseState n)
-    (hSim : SimRelV2 hn rPre mPre)
-    -- Primary-key scoping hypothesis (Phase 3 D, 2026-04-19). See the
-    -- `RustStep.acquire` constructor for why this is enforced.
-    (hKeyPrim : opts.key = primaryKey)
+    (hSim : SimRelV2 hn k rPre mPre)
     -- Contract body: the hypothesis form available inside `RustStep.acquire`.
     (hContract :
       (match result with
-        | .err => rPost.items = rPre.items ∧ rPost.nextLeaseToken = rPre.nextLeaseToken
+        | .err =>
+            rPost.items = rPre.items ∧
+            (∀ k, rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k)
         | .ok item =>
             rPost.items.dom item.stored.key ∧
             rPost.items item.stored.key = some item.stored ∧
@@ -80,25 +81,25 @@ theorem acquire_refines
             rPost.usedRvns item.stored.rvn ∧
             (rPre.items item.stored.key = none ∨
              ∃ sl, rPre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
-            item.stored.leaseToken = rPre.nextLeaseToken ∧
-            rPost.nextLeaseToken = rPre.nextLeaseToken + 1) ∧
+            item.stored.leaseToken = rPre.nextLeaseTokenAt opts.key ∧
+            rPost.nextLeaseTokenAt opts.key = rPre.nextLeaseTokenAt opts.key + 1 ∧
+            (∀ k, k ≠ opts.key → rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k)) ∧
       (∀ k, k ≠ opts.key → rPost.items k = rPre.items k) ∧
       (∀ x, rPre.usedRvns x → rPost.usedRvns x)) :
     ∃ (mPost : MsgLeaseState n),
-      Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
+      Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn k rPost mPost := by
   -- Unpack hContract into (ensures, frame, rvn-monotone).
   obtain ⟨hEnsures, hFrame, _hRvnMono⟩ := hContract
-  -- Stutter helper (mirrors `release_refines`): if `rPost.items primaryKey =
-  -- rPre.items primaryKey` AND `rPost.nextLeaseToken = rPre.nextLeaseToken`
-  -- then `SimRelV2` transfers from `rPre` to `rPost` at the unchanged
-  -- abstract state `mPre`.
-  have stutter : ∀ (_hItems : rPost.items primaryKey = rPre.items primaryKey)
-                   (_hCtr  : rPost.nextLeaseToken = rPre.nextLeaseToken),
-      SimRelV2 hn rPost mPre := by
-    intro hItemsPrimary hCtr
-    have hHolder : rustHolder rPost = rustHolder rPre := by
-      unfold rustHolder
-      rw [hItemsPrimary]
+  -- Stutter helper: if `rPost.items k = rPre.items k` AND the per-key
+  -- counter at `k` is preserved, `SimRelV2` transfers from `rPre` to
+  -- `rPost` at the unchanged abstract state `mPre`.
+  have stutter : ∀ (_hItems : rPost.items k = rPre.items k)
+                   (_hCtr  : rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k),
+      SimRelV2 hn k rPost mPre := by
+    intro hItemsAtK hCtr
+    have hHolder : rustHolderAtKey k rPost = rustHolderAtKey k rPre := by
+      unfold rustHolderAtKey
+      rw [hItemsAtK]
     refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hHolder]; exact hSim.holder_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.token_eq sl hSl
@@ -109,23 +110,24 @@ theorem acquire_refines
   -- Case-split on the result.
   cases hr : result with
   | err =>
-    -- `hEnsures : rPost.items = rPre.items ∧ rPost.nextLeaseToken = rPre.nextLeaseToken`.
+    -- `hEnsures : rPost.items = rPre.items ∧ ∀ k', post[k'] = pre[k']`.
     rw [hr] at hEnsures
     refine ⟨mPre, Star.refl, ?_⟩
-    refine stutter ?_ hEnsures.2
+    refine stutter ?_ (hEnsures.2 k)
     rw [hEnsures.1]
   | ok item =>
     rw [hr] at hEnsures
     obtain ⟨_hDom, hPostEntry, hKeyOpts, _hOwner, hReleasedFalse, _hAcqAt,
-            _hRvnFresh, _hRvnUsedPost, hPreState, hStamp, hCtrBump⟩ := hEnsures
-    -- Sub-case on whether `item.stored.key = primaryKey` (equivalent to
-    -- `opts.key = primaryKey` via `hKeyOpts`).
-    by_cases hKey : item.stored.key = primaryKey
-    · -- Primary-key acquire. Fire the three-step Leslie sub-trace.
-      -- `rustHolder rPre = none` because the pre-state at the primary key
-      -- is either absent (Case 1) or has `isReleased = true` (Case 2).
-      have hRustPre : rustHolder rPre = none := by
-        unfold rustHolder
+            _hRvnFresh, _hRvnUsedPost, hPreState, hStamp, hCtrBump, hCtrFrame⟩ := hEnsures
+    -- Sub-case on whether `opts.key = k` (focus key) vs not (stutter).
+    by_cases hKeyEq : opts.key = k
+    · -- Focus-key acquire. Fire the three-step Leslie sub-trace.
+      -- item.stored.key = opts.key = k.
+      have hKey : item.stored.key = k := hKeyOpts.trans hKeyEq
+      -- `rustHolderAtKey k rPre = none` because the pre-state at k is
+      -- either absent (Case 1) or has `isReleased = true` (Case 2).
+      have hRustPre : rustHolderAtKey k rPre = none := by
+        unfold rustHolderAtKey
         rw [← hKey]
         cases hPreState with
         | inl hNone => rw [hNone]
@@ -133,10 +135,10 @@ theorem acquire_refines
           obtain ⟨sl, hslEq, hslReleased⟩ := hSome
           rw [hslEq]
           simp [hslReleased]
-      -- `rustHolder rPost = some item.stored` since `rPost.items primaryKey =
+      -- `rustHolderAtKey k rPost = some item.stored` since `rPost.items k =
       -- some item.stored` with `isReleased = false`.
-      have hRustPost : rustHolder rPost = some item.stored := by
-        unfold rustHolder
+      have hRustPost : rustHolderAtKey k rPost = some item.stored := by
+        unfold rustHolderAtKey
         rw [← hKey] at *
         rw [hPostEntry]
         simp [hReleasedFalse]
@@ -153,11 +155,12 @@ theorem acquire_refines
         rw [hRustPre] at this
         simpa using this
       -- Bridge: `token = mPre.nextToken` — provable from contract + hSim.
-      -- `item.stored.leaseToken = rPre.nextLeaseToken` (from `hStamp`);
-      -- `rPre.nextLeaseToken = mPre.nextToken` (from `hSim.nextToken_counter`).
+      -- `item.stored.leaseToken = rPre.nextLeaseTokenAt opts.key` (hStamp);
+      -- `opts.key = k` (hKeyEq) so it = `rPre.nextLeaseTokenAt k`;
+      -- `rPre.nextLeaseTokenAt k = mPre.nextToken` (hSim.nextToken_counter).
       have hTokenEq : token = mPre.nextToken := by
         show item.stored.leaseToken = mPre.nextToken
-        rw [hStamp]
+        rw [hStamp, hKeyEq]
         exact hSim.nextToken_counter
       -- Build the three intermediate abstract states.
       let m1 : MsgLeaseState n :=
@@ -248,7 +251,7 @@ theorem acquire_refines
         have hm1_nt : m1.nextToken = mPre.nextToken := rfl
         rw [hm1_nt, ← hTokenEq]
         simp
-      · -- holder_eq: m3.lockHolder = some p matches rustHolder rPost = some item.stored.
+      · -- holder_eq: m3.lockHolder = some p matches rustHolderAtKey k rPost = some item.stored.
         rw [hRustPost]
       · -- token_eq: for the current holder sl (= item.stored), m3.myToken p = sl.leaseToken.
         intro sl hSl
@@ -258,7 +261,7 @@ theorem acquire_refines
               else m2.myToken (ownerToFinN n hn item.stored.owner))
              = item.stored.leaseToken
         simp [p, token]
-      · -- leaseActive_eq: m3.leaseActive = true matches rustHolder rPost = some _.
+      · -- leaseActive_eq: m3.leaseActive = true matches rustHolderAtKey k rPost = some _.
         rw [hRustPost]
       · -- nextToken_coherence: item.stored.leaseToken + 1 = m3.nextToken.
         intro sl hSl
@@ -266,34 +269,25 @@ theorem acquire_refines
         cases hSl
         show item.stored.leaseToken + 1 = mPre.nextToken + 1
         rw [← hTokenEq]
-      · -- nextToken_counter: rPost.nextLeaseToken = m3.nextToken.
-        show rPost.nextLeaseToken = mPre.nextToken + 1
-        rw [hCtrBump]
+      · -- nextToken_counter: rPost.nextLeaseTokenAt k = m3.nextToken.
+        show rPost.nextLeaseTokenAt k = mPre.nextToken + 1
+        rw [← hKeyEq, hCtrBump, hKeyEq]
         rw [hSim.nextToken_counter]
-      · -- believesLeader_coherence (Fix 2, 2026-04-19): Leslie's
-        -- `recvAcquireResp` sets `believesLeader p := true` for the
-        -- new holder. `m3.believesLeader q = if q = p then true else ...`,
-        -- so for `q = ownerToFinN item.stored.owner = p` we get `true`.
+      · -- believesLeader_coherence: Leslie's `recvAcquireResp` sets
+        -- `believesLeader p := true` for the new holder.
         intro sl hSl
         rw [hRustPost] at hSl
         cases hSl
         show (if ownerToFinN n hn item.stored.owner = p then true
               else m2.believesLeader (ownerToFinN n hn item.stored.owner)) = true
         simp [p]
-    · -- Non-primary-key acquire: out of scope for single-key refinement.
-      --
-      -- **Design choice (Phase 3 D, 2026-04-19)**: the single-key
-      -- refinement (see `SimRel.lean`'s `primaryKey` axiom) is scoped
-      -- to acquires / heartbeats / releases on the distinguished
-      -- primary key. `RustStep.acquire` carries an `hKeyPrim : opts.key
-      -- = primaryKey` hypothesis, and the refinement theorem inherits
-      -- it. Combined with the contract's `item.stored.key = opts.key`
-      -- and the sub-case's `¬ item.stored.key = primaryKey`, we derive
-      -- a direct contradiction.
-      --
-      -- Multi-key generalization is future work — see
-      -- `docs/bridge-plan.md` §12 D3 "multi-key lift" non-goal.
-      exact absurd (hKeyOpts.trans hKeyPrim) hKey
+    · -- Non-focus-key acquire (opts.key ≠ k). The storage entry at `k`
+      -- and the counter at `k` are both preserved by the frame clauses
+      -- (`hFrame` and `hCtrFrame`), so the stutter helper closes.
+      refine ⟨mPre, Star.refl, ?_⟩
+      refine stutter ?_ ?_
+      · exact hFrame k (fun h => hKeyEq h.symm)
+      · exact hCtrFrame k (fun h => hKeyEq h.symm)
 
 /-! ## Obligation 2: `heartbeat_refines`
 
@@ -339,28 +333,30 @@ vacuously satisfied via `SimRelV2.no_msg_in_network`. -/
     augmenting `SimRelV2` with `believesLeader` coherence. For Phase 2
     we thread them as hypotheses. -/
 theorem heartbeat_refines
-    {n : Nat} (hn : n ≥ 1)
+    {n : Nat} (hn : n ≥ 1) (k : LockKey)
     (rPre rPost : RustState)
     (lockPre lockPost : LockItem)
     (now : Instant)
     (_optsNewData : Option (Option (List Nat)))
     (result : HeartbeatResult)
     (mPre : MsgLeaseState n)
-    (hSim : SimRelV2 hn rPre mPre)
-    -- Primary-key scoping (Phase 3 D). See `RustStep.heartbeat`.
-    (hKeyPrim : (lockPre.stored).key = primaryKey)
+    (hSim : SimRelV2 hn k rPre mPre)
     -- Contract body + frame clause: hypothesis form available inside
     -- `RustStep.heartbeat`.
+    --
+    -- Multi-key lift (2026-04-19): `hKeyPrim` is gone; the per-call
+    -- refinement dispatches on `(lockPre.stored).key = k` (focus) vs
+    -- not (stutter via the frame clause).
     (hCall :
       (match result with
         | .err =>
             rPost.items = rPre.items ∧
-            rPost.nextLeaseToken = rPre.nextLeaseToken ∧
+            (∀ k, rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k) ∧
             lockPost = lockPre
         | .leaseExpired =>
             lockPre.isExpiredSpec now ∧
             rPost.items = rPre.items ∧
-            rPost.nextLeaseToken = rPre.nextLeaseToken ∧
+            (∀ k, rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k) ∧
             lockPost = lockPre
         | .ok =>
             (lockPost.stored).key = (lockPre.stored).key ∧
@@ -379,33 +375,23 @@ theorem heartbeat_refines
             rPost.items.dom (lockPost.stored).key ∧
             rPost.items (lockPost.stored).key = some (lockPost.stored) ∧
             (lockPost.stored).leaseToken = (lockPre.stored).leaseToken ∧
-            rPost.nextLeaseToken = rPre.nextLeaseToken) ∧
+            (∀ k, rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k)) ∧
       (∀ k, k ≠ (lockPre.stored).key → rPost.items k = rPre.items k) ∧
       (∀ x, rPre.usedRvns x → rPost.usedRvns x))
-    -- Fix 2 (2026-04-19 later session): the last bridge hypothesis —
-    -- `mPre.believesLeader p = true` — is no longer threaded as an
-    -- extra parameter. It is now a direct consequence of
-    -- `SimRelV2.believesLeader_coherence` (a new field on `SimRelV2`
-    -- whose preservation is discharged at each of the three per-call
-    -- obligations + the initial state). Combined with Fix 1's drop of
-    -- the `isReleased`-alignment conjunct, the heartbeat refinement
-    -- proof is now fully closed from contract + `hSim` alone. -/
     :
     ∃ (mPost : MsgLeaseState n),
-      Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
+      Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn k rPost mPost := by
   -- Unpack hCall into (ensures, frame, rvn-monotone).
   obtain ⟨hEnsures, hFrame, _hRvnMono⟩ := hCall
-  -- Stutter helper (mirrors `release_refines` / `acquire_refines`): if
-  -- `rPost.items primaryKey = rPre.items primaryKey` AND
-  -- `rPost.nextLeaseToken = rPre.nextLeaseToken` then `SimRelV2`
-  -- transfers from `rPre` to `rPost` at the unchanged abstract state.
-  have stutter : ∀ (_hItems : rPost.items primaryKey = rPre.items primaryKey)
-                   (_hCtr : rPost.nextLeaseToken = rPre.nextLeaseToken),
-      SimRelV2 hn rPost mPre := by
-    intro hItemsPrimary hCtr
-    have hHolder : rustHolder rPost = rustHolder rPre := by
-      unfold rustHolder
-      rw [hItemsPrimary]
+  -- Stutter helper: if `rPost.items k = rPre.items k` AND the per-key
+  -- counter at `k` is preserved, `SimRelV2` transfers at mPre.
+  have stutter : ∀ (_hItems : rPost.items k = rPre.items k)
+                   (_hCtr : rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k),
+      SimRelV2 hn k rPost mPre := by
+    intro hItemsAtK hCtr
+    have hHolder : rustHolderAtKey k rPost = rustHolderAtKey k rPre := by
+      unfold rustHolderAtKey
+      rw [hItemsAtK]
     refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hHolder]; exact hSim.holder_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.token_eq sl hSl
@@ -418,12 +404,12 @@ theorem heartbeat_refines
   | err =>
     rw [hr] at hEnsures
     refine ⟨mPre, Star.refl, ?_⟩
-    refine stutter ?_ hEnsures.2.1
+    refine stutter ?_ (hEnsures.2.1 k)
     rw [hEnsures.1]
   | leaseExpired =>
     rw [hr] at hEnsures
     refine ⟨mPre, Star.refl, ?_⟩
-    refine stutter ?_ hEnsures.2.2.1
+    refine stutter ?_ (hEnsures.2.2.1 k)
     rw [hEnsures.2.1]
   | ok =>
     rw [hr] at hEnsures
@@ -431,173 +417,171 @@ theorem heartbeat_refines
             _hRvnFresh, _hRvnUsedPost, _hPreDom, hPreCAS, _hPostDom, hPostEntry,
             hLockPostTokenEq, hCtrPreserved⟩ := hEnsures
     -- E1 fix: the pre-state CAS witness now also exposes
-    -- `sl.isReleased = false`. Formerly a refinement-layer axiom
-    -- (conjunct (2) of `heartbeat_bridge_inv`), now a direct
-    -- consequence of the strengthened `update_if` CAS.
+    -- `sl.isReleased = false`. A direct consequence of the
+    -- strengthened `update_if` CAS.
     obtain ⟨slPre, hPreEntry, hPreSlOwner, _hPreSlRvn, hSlReleasedFalse,
             hPreSlTokenEq⟩ := hPreCAS
-    -- Primary-key heartbeat is the only case (hKeyPrim enforces it).
-    have hKey : (lockPre.stored).key = primaryKey := hKeyPrim
+    -- Sub-case on whether `(lockPre.stored).key = k` (focus) vs not.
+    by_cases hKeyEqK : (lockPre.stored).key = k
+    · -- Focus-key heartbeat. Fire the three-step Leslie sub-trace.
     -- Derive lockPost.stored.isReleased = false.
-    have hLockPostReleasedFalse : (lockPost.stored).isReleased = false := by
-      rw [hReleasedEq, hLockPreReleasedFalse]
-    -- `rustHolder rPre = some slPre`.
-    have hRustPre : rustHolder rPre = some slPre := by
-      unfold rustHolder
-      rw [hKey] at hPreEntry
-      rw [hPreEntry]
-      simp [hSlReleasedFalse]
-    -- `rustHolder rPost = some lockPost.stored`.
-    have hPostEntryAtPrimary : rPost.items primaryKey = some lockPost.stored := by
-      have : (lockPost.stored).key = primaryKey := by rw [hKeyEq]; exact hKey
-      rw [← this]
-      exact hPostEntry
-    have hRustPost : rustHolder rPost = some lockPost.stored := by
-      unfold rustHolder
-      rw [hPostEntryAtPrimary]
-      simp [hLockPostReleasedFalse]
-    -- Leslie principal + token — now grounded in `leaseToken`.
-    let p : Fin n := ownerToFinN n hn (lockPre.stored).owner
-    let token : Nat := (lockPre.stored).leaseToken
-    -- slPre.owner = lockPre.stored.owner ⇒ ownerToFinN slPre.owner = p.
-    have hSlPEq : ownerToFinN n hn slPre.owner = p := by
-      simp [p, hPreSlOwner]
-    -- slPre.leaseToken = lockPre.stored.leaseToken = token (from CAS witness).
-    have hSlTokenEq : slPre.leaseToken = token := hPreSlTokenEq
-    -- Derive SimRelV2 pre-state properties for p and token.
-    have hHolder : mPre.lockHolder = some p := by
-      have := hSim.holder_eq
-      rw [hRustPre] at this
-      rw [this, hSlPEq]
-    have hLeaseActive : mPre.leaseActive = true := by
-      have := hSim.leaseActive_eq
-      rw [hRustPre] at this
-      simp at this
-      exact this
-    have hMyToken : mPre.myToken p = token := by
-      have := hSim.token_eq slPre hRustPre
-      rw [hSlPEq, hSlTokenEq] at this
-      exact this
-    have hNextTok : token + 1 = mPre.nextToken := by
-      have := hSim.nextToken_coherence slPre hRustPre
-      rw [hSlTokenEq] at this
-      exact this
-    -- `mPre.believesLeader p = true` derived from
-    -- `hSim.believesLeader_coherence` (Fix 2, 2026-04-19 later). Was
-    -- formerly supplied as `hBridge hr` — now a theorem-from-SimRel.
-    have hBridgeBelieves : mPre.believesLeader p = true := by
-      have := hSim.believesLeader_coherence slPre hRustPre
-      rw [hSlPEq] at this
-      exact this
-    -- Build the three intermediate abstract states.
-    let m1 : MsgLeaseState n :=
-      { mPre with network := mPre.network ++ [Msg.heartbeatReq p token] }
-    let m2 : MsgLeaseState n :=
-      { m1 with
-        network := m1.network.erase (Msg.heartbeatReq p token) ++
-          [Msg.heartbeatResp p token] }
-    let m3 : MsgLeaseState n :=
-      { m2 with
-        network := m2.network.erase (Msg.heartbeatResp p token) }
-    -- Build the three step witnesses.
-    have hStep1 : (msgLeaseSpec n).toSpec.next mPre m1 := by
-      refine ⟨MsgLeaseAction.sendHeartbeatReq p, ?_, ?_⟩
-      · show mPre.believesLeader p = true
-        exact hBridgeBelieves
-      · show m1 = { mPre with network := mPre.network ++ [Msg.heartbeatReq p (mPre.myToken p)] }
-        rw [hMyToken]
-    have hStep2 : (msgLeaseSpec n).toSpec.next m1 m2 := by
-      refine ⟨MsgLeaseAction.processHeartbeat p token, ?_, ?_⟩
-      · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-        · show Msg.heartbeatReq p token ∈ mPre.network ++ [Msg.heartbeatReq p token]
-          exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
-        · exact hHolder
-        · exact hLeaseActive
-        · exact hNextTok
-        · intro t hmem
-          have : Msg.acquireResp p t ∈ mPre.network ++ [Msg.heartbeatReq p token] := hmem
-          rw [hSim.network_clean, List.nil_append] at this
-          simp at this
-        · intro hmem
-          have : Msg.heartbeatResp p token ∈ mPre.network ++ [Msg.heartbeatReq p token] := hmem
-          rw [hSim.network_clean, List.nil_append] at this
-          simp at this
-      · rfl
-    have hStep3 : (msgLeaseSpec n).toSpec.next m2 m3 := by
-      refine ⟨MsgLeaseAction.recvHeartbeatResp p token, ?_, ?_⟩
-      · refine ⟨?_, ?_⟩
-        · show Msg.heartbeatResp p token ∈
-              m1.network.erase (Msg.heartbeatReq p token) ++
-                [Msg.heartbeatResp p token]
-          exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
-        · exact hMyToken
-      · rfl
-    refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
-    -- Rebuild `SimRelV2` on (rPost, m3).
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · -- network_clean: m3.network = [].
-      have hm1_net : m1.network = mPre.network ++ [Msg.heartbeatReq p token] := rfl
-      have hm1_erase : m1.network.erase (Msg.heartbeatReq p token) = [] := by
-        rw [hm1_net, hSim.network_clean, List.nil_append]
+      have hLockPostReleasedFalse : (lockPost.stored).isReleased = false := by
+        rw [hReleasedEq, hLockPreReleasedFalse]
+      -- `rustHolderAtKey k rPre = some slPre`.
+      have hRustPre : rustHolderAtKey k rPre = some slPre := by
+        unfold rustHolderAtKey
+        rw [hKeyEqK] at hPreEntry
+        rw [hPreEntry]
+        simp [hSlReleasedFalse]
+      -- `rustHolderAtKey k rPost = some lockPost.stored`.
+      have hPostEntryAtK : rPost.items k = some lockPost.stored := by
+        have : (lockPost.stored).key = k := by rw [hKeyEq]; exact hKeyEqK
+        rw [← this]
+        exact hPostEntry
+      have hRustPost : rustHolderAtKey k rPost = some lockPost.stored := by
+        unfold rustHolderAtKey
+        rw [hPostEntryAtK]
+        simp [hLockPostReleasedFalse]
+      -- Leslie principal + token — now grounded in `leaseToken`.
+      let p : Fin n := ownerToFinN n hn (lockPre.stored).owner
+      let token : Nat := (lockPre.stored).leaseToken
+      -- slPre.owner = lockPre.stored.owner ⇒ ownerToFinN slPre.owner = p.
+      have hSlPEq : ownerToFinN n hn slPre.owner = p := by
+        simp [p, hPreSlOwner]
+      -- slPre.leaseToken = lockPre.stored.leaseToken = token (from CAS witness).
+      have hSlTokenEq : slPre.leaseToken = token := hPreSlTokenEq
+      -- Derive SimRelV2 pre-state properties for p and token.
+      have hHolder : mPre.lockHolder = some p := by
+        have := hSim.holder_eq
+        rw [hRustPre] at this
+        rw [this, hSlPEq]
+      have hLeaseActive : mPre.leaseActive = true := by
+        have := hSim.leaseActive_eq
+        rw [hRustPre] at this
+        simp at this
+        exact this
+      have hMyToken : mPre.myToken p = token := by
+        have := hSim.token_eq slPre hRustPre
+        rw [hSlPEq, hSlTokenEq] at this
+        exact this
+      have hNextTok : token + 1 = mPre.nextToken := by
+        have := hSim.nextToken_coherence slPre hRustPre
+        rw [hSlTokenEq] at this
+        exact this
+      -- `mPre.believesLeader p = true` from `hSim.believesLeader_coherence`.
+      have hBridgeBelieves : mPre.believesLeader p = true := by
+        have := hSim.believesLeader_coherence slPre hRustPre
+        rw [hSlPEq] at this
+        exact this
+      -- Build the three intermediate abstract states.
+      let m1 : MsgLeaseState n :=
+        { mPre with network := mPre.network ++ [Msg.heartbeatReq p token] }
+      let m2 : MsgLeaseState n :=
+        { m1 with
+          network := m1.network.erase (Msg.heartbeatReq p token) ++
+            [Msg.heartbeatResp p token] }
+      let m3 : MsgLeaseState n :=
+        { m2 with
+          network := m2.network.erase (Msg.heartbeatResp p token) }
+      -- Build the three step witnesses.
+      have hStep1 : (msgLeaseSpec n).toSpec.next mPre m1 := by
+        refine ⟨MsgLeaseAction.sendHeartbeatReq p, ?_, ?_⟩
+        · show mPre.believesLeader p = true
+          exact hBridgeBelieves
+        · show m1 = { mPre with network := mPre.network ++ [Msg.heartbeatReq p (mPre.myToken p)] }
+          rw [hMyToken]
+      have hStep2 : (msgLeaseSpec n).toSpec.next m1 m2 := by
+        refine ⟨MsgLeaseAction.processHeartbeat p token, ?_, ?_⟩
+        · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+          · show Msg.heartbeatReq p token ∈ mPre.network ++ [Msg.heartbeatReq p token]
+            exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+          · exact hHolder
+          · exact hLeaseActive
+          · exact hNextTok
+          · intro t hmem
+            have : Msg.acquireResp p t ∈ mPre.network ++ [Msg.heartbeatReq p token] := hmem
+            rw [hSim.network_clean, List.nil_append] at this
+            simp at this
+          · intro hmem
+            have : Msg.heartbeatResp p token ∈ mPre.network ++ [Msg.heartbeatReq p token] := hmem
+            rw [hSim.network_clean, List.nil_append] at this
+            simp at this
+        · rfl
+      have hStep3 : (msgLeaseSpec n).toSpec.next m2 m3 := by
+        refine ⟨MsgLeaseAction.recvHeartbeatResp p token, ?_, ?_⟩
+        · refine ⟨?_, ?_⟩
+          · show Msg.heartbeatResp p token ∈
+                m1.network.erase (Msg.heartbeatReq p token) ++
+                  [Msg.heartbeatResp p token]
+            exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+          · exact hMyToken
+        · rfl
+      refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
+      -- Rebuild `SimRelV2` on (rPost, m3).
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · -- network_clean: m3.network = [].
+        have hm1_net : m1.network = mPre.network ++ [Msg.heartbeatReq p token] := rfl
+        have hm1_erase : m1.network.erase (Msg.heartbeatReq p token) = [] := by
+          rw [hm1_net, hSim.network_clean, List.nil_append]
+          simp
+        show (m1.network.erase (Msg.heartbeatReq p token) ++
+                [Msg.heartbeatResp p token]).erase (Msg.heartbeatResp p token) = []
+        rw [hm1_erase, List.nil_append]
         simp
-      show (m1.network.erase (Msg.heartbeatReq p token) ++
-              [Msg.heartbeatResp p token]).erase (Msg.heartbeatResp p token) = []
-      rw [hm1_erase, List.nil_append]
-      simp
-    · -- holder_eq.
-      rw [hRustPost]
-      show m3.lockHolder = some (ownerToFinN n hn (lockPost.stored).owner)
-      show mPre.lockHolder = some (ownerToFinN n hn (lockPost.stored).owner)
-      rw [hHolder]
-      show some p = some (ownerToFinN n hn (lockPost.stored).owner)
-      simp [p, hOwnerEq]
-    · -- token_eq — uses leaseToken (Phase 3 D).
-      intro sl hSl
-      rw [hRustPost] at hSl
-      cases hSl
-      show m3.myToken (ownerToFinN n hn (lockPost.stored).owner)
-           = (lockPost.stored).leaseToken
-      show mPre.myToken (ownerToFinN n hn (lockPost.stored).owner)
-           = (lockPost.stored).leaseToken
-      have hOwnerMatch : ownerToFinN n hn (lockPost.stored).owner = p := by
+      · -- holder_eq.
+        rw [hRustPost]
+        show m3.lockHolder = some (ownerToFinN n hn (lockPost.stored).owner)
+        show mPre.lockHolder = some (ownerToFinN n hn (lockPost.stored).owner)
+        rw [hHolder]
+        show some p = some (ownerToFinN n hn (lockPost.stored).owner)
         simp [p, hOwnerEq]
-      rw [hOwnerMatch, hMyToken]
-      show token = (lockPost.stored).leaseToken
-      show (lockPre.stored).leaseToken = (lockPost.stored).leaseToken
-      exact hLockPostTokenEq.symm
-    · -- leaseActive_eq.
-      rw [hRustPost]
-      show m3.leaseActive = true
-      exact hLeaseActive
-    · -- nextToken_coherence — uses leaseToken (Phase 3 D).
-      intro sl hSl
-      rw [hRustPost] at hSl
-      cases hSl
-      show (lockPost.stored).leaseToken + 1 = m3.nextToken
-      show (lockPost.stored).leaseToken + 1 = mPre.nextToken
-      rw [hLockPostTokenEq]
-      exact hNextTok
-    · -- nextToken_counter (Phase 3 D): preserved by heartbeat.
-      show rPost.nextLeaseToken = mPre.nextToken
-      rw [hCtrPreserved]
-      exact hSim.nextToken_counter
-    · -- believesLeader_coherence (Fix 2, 2026-04-19 later):
-      -- `processHeartbeat` / `recvHeartbeatResp` do not touch
-      -- `believesLeader` — the field is inherited verbatim from
-      -- `mPre` through `m1`/`m2`/`m3`. `lockPost.owner = lockPre.owner`
-      -- (from `hOwnerEq`) so the new-holder principal equals `p`. The
-      -- pre-state fact `mPre.believesLeader p = true` is supplied by
-      -- the last remaining `hBridge` conjunct; after Fix 2's
-      -- preservation proof this is available directly from `hSim`.
-      intro sl hSl
-      rw [hRustPost] at hSl
-      cases hSl
-      show m3.believesLeader (ownerToFinN n hn (lockPost.stored).owner) = true
-      show mPre.believesLeader (ownerToFinN n hn (lockPost.stored).owner) = true
-      have hOwnerMatch : ownerToFinN n hn (lockPost.stored).owner = p := by
-        simp [p, hOwnerEq]
-      rw [hOwnerMatch]
-      exact hBridgeBelieves
+      · -- token_eq — uses leaseToken (Phase 3 D).
+        intro sl hSl
+        rw [hRustPost] at hSl
+        cases hSl
+        show m3.myToken (ownerToFinN n hn (lockPost.stored).owner)
+             = (lockPost.stored).leaseToken
+        show mPre.myToken (ownerToFinN n hn (lockPost.stored).owner)
+             = (lockPost.stored).leaseToken
+        have hOwnerMatch : ownerToFinN n hn (lockPost.stored).owner = p := by
+          simp [p, hOwnerEq]
+        rw [hOwnerMatch, hMyToken]
+        show token = (lockPost.stored).leaseToken
+        show (lockPre.stored).leaseToken = (lockPost.stored).leaseToken
+        exact hLockPostTokenEq.symm
+      · -- leaseActive_eq.
+        rw [hRustPost]
+        show m3.leaseActive = true
+        exact hLeaseActive
+      · -- nextToken_coherence — uses leaseToken (Phase 3 D).
+        intro sl hSl
+        rw [hRustPost] at hSl
+        cases hSl
+        show (lockPost.stored).leaseToken + 1 = m3.nextToken
+        show (lockPost.stored).leaseToken + 1 = mPre.nextToken
+        rw [hLockPostTokenEq]
+        exact hNextTok
+      · -- nextToken_counter: preserved by heartbeat (at every key, hence at k).
+        show rPost.nextLeaseTokenAt k = mPre.nextToken
+        rw [hCtrPreserved k]
+        exact hSim.nextToken_counter
+      · -- believesLeader_coherence: `processHeartbeat` / `recvHeartbeatResp`
+        -- do not touch `believesLeader`, and `lockPost.owner = lockPre.owner`.
+        intro sl hSl
+        rw [hRustPost] at hSl
+        cases hSl
+        show m3.believesLeader (ownerToFinN n hn (lockPost.stored).owner) = true
+        show mPre.believesLeader (ownerToFinN n hn (lockPost.stored).owner) = true
+        have hOwnerMatch : ownerToFinN n hn (lockPost.stored).owner = p := by
+          simp [p, hOwnerEq]
+        rw [hOwnerMatch]
+        exact hBridgeBelieves
+    · -- Non-focus-key heartbeat ((lockPre.stored).key ≠ k). Storage
+      -- entry at `k` is unchanged by the frame clause; counter at `k`
+      -- is preserved (all counters are preserved in the Ok case).
+      refine ⟨mPre, Star.refl, ?_⟩
+      refine stutter ?_ (hCtrPreserved k)
+      exact hFrame k (fun h => hKeyEqK h.symm)
 
 /-! ## Obligation 3: `release_refines`
 
@@ -607,17 +591,18 @@ Plan §6, "Obligation 3": `release` (delete variant) →
 `SimRelV2.no_msg_in_network`. -/
 
 theorem release_refines
-    {n : Nat} (hn : n ≥ 1)
+    {n : Nat} (hn : n ≥ 1) (k : LockKey)
     (rPre rPost : RustState)
     (lock : LockItem)
     (opts : ReleaseOptions)
     (result : ReleaseResult)
     (mPre : MsgLeaseState n)
-    (hSim : SimRelV2 hn rPre mPre)
-    -- Primary-key scoping (Phase 3 D). See `RustStep.release`.
-    (hKeyPrim : (lock.stored).key = primaryKey)
+    (hSim : SimRelV2 hn k rPre mPre)
     -- Contract body + frame clause: hypothesis form available inside
     -- `RustStep.release`.
+    --
+    -- Multi-key lift (2026-04-19): `hKeyPrim` is gone; dispatch on
+    -- `(lock.stored).key = k` (focus) vs not (stutter via frame).
     (hCall :
       (match result with
         | .err => rPost.items = rPre.items
@@ -636,27 +621,27 @@ theorem release_refines
                      sl.owner = (lock.stored).owner ∧
                      sl.rvn = (lock.stored).rvn))) ∧
       (∀ k, k ≠ (lock.stored).key → rPost.items k = rPre.items k) ∧
-      rPost.nextLeaseToken = rPre.nextLeaseToken) :
+      (∀ k, rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k)) :
     ∃ (mPost : MsgLeaseState n),
-      Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn rPost mPost := by
+      Star (msgLeaseSpec n).toSpec.next mPre mPost ∧ SimRelV2 hn k rPost mPost := by
   -- Unpack the contract into the point-wise ensures, frame clause, counter.
-  obtain ⟨hEnsures, _hFrame, hCtrPreserved⟩ := hCall
-  -- Stutter helper: if `rPost.items primaryKey = rPre.items primaryKey`, then
-  -- `rustHolder rPost = rustHolder rPre`, and `SimRelV2` transfers from
-  -- `rPre` to `rPost` at the unchanged abstract state `mPre`. The counter
-  -- is preserved by the contract.
-  have stutter : ∀ (_h : rPost.items primaryKey = rPre.items primaryKey),
-      SimRelV2 hn rPost mPre := by
-    intro hItemsPrimary
-    have hHolder : rustHolder rPost = rustHolder rPre := by
-      unfold rustHolder
-      rw [hItemsPrimary]
+  obtain ⟨hEnsures, hFrame, hCtrPreserved⟩ := hCall
+  -- Stutter helper: if `rPost.items k = rPre.items k`, then
+  -- `rustHolderAtKey k rPost = rustHolderAtKey k rPre`, and `SimRelV2`
+  -- transfers from `rPre` to `rPost` at the unchanged abstract state.
+  -- The counter at `k` is preserved by the contract.
+  have stutter : ∀ (_h : rPost.items k = rPre.items k),
+      SimRelV2 hn k rPost mPre := by
+    intro hItemsAtK
+    have hHolder : rustHolderAtKey k rPost = rustHolderAtKey k rPre := by
+      unfold rustHolderAtKey
+      rw [hItemsAtK]
     refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hHolder]; exact hSim.holder_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.token_eq sl hSl
     · rw [hHolder]; exact hSim.leaseActive_eq
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.nextToken_coherence sl hSl
-    · rw [hCtrPreserved]; exact hSim.nextToken_counter
+    · rw [hCtrPreserved k]; exact hSim.nextToken_counter
     · intro sl hSl; rw [hHolder] at hSl; exact hSim.believesLeader_coherence sl hSl
   -- Case-split on the result.
   cases hr : result with
@@ -679,144 +664,148 @@ theorem release_refines
       rw [hr, hDid] at hEnsures
       obtain ⟨hPreCAS, hPost⟩ := hEnsures
       obtain ⟨slPre, hPreEntry, _hOwnerEq, _hRvnEq⟩ := hPreCAS
-      -- Primary-key release (hKeyPrim enforces). Derive `rustHolder rPost = none`.
-      have hKey : (lock.stored).key = primaryKey := hKeyPrim
-      have hRustPost : rustHolder rPost = none := by
-        unfold rustHolder
-        by_cases hDel : opts.deleteOnRelease = true
-        · simp only [hDel, if_true] at hPost
-          rw [hKey] at hPost
-          unfold StorageMap.dom at hPost
-          cases hx : rPost.items primaryKey with
-          | none => rfl
-          | some sl =>
-            exfalso; apply hPost; rw [hx]; rfl
-        · simp only [hDel] at hPost
-          rw [hKey] at hPost
-          obtain ⟨_, slPost, hPostEntry, hPostReleased, _, _⟩ := hPost
-          cases hx : rPost.items primaryKey with
-          | none => rfl
-          | some sl =>
-            rw [hx] at hPostEntry
-            have hslEq : sl = slPost := by injection hPostEntry
-            subst hslEq
-            simp [hPostReleased]
-      -- Sub-case on whether pre-state's primaryKey entry is "active".
-      by_cases hActive : slPre.isReleased = true
-      · -- Pre-state entry already soft-released → `rustHolder rPre = none`
-        -- → `mPre.lockHolder = none`. Leslie stutters.
-        refine ⟨mPre, Star.refl, ?_⟩
-        have hRustPre : rustHolder rPre = none := by
-          unfold rustHolder
-          rw [hKey] at hPreEntry
-          rw [hPreEntry]
-          simp [hActive]
-        refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
-        · rw [hRustPost]
-          have := hSim.holder_eq; rw [hRustPre] at this; exact this
-        · intro sl hSl; rw [hRustPost] at hSl; cases hSl
-        · rw [hRustPost]
-          have := hSim.leaseActive_eq; rw [hRustPre] at this; exact this
-        · intro sl hSl; rw [hRustPost] at hSl; cases hSl
-        · rw [hCtrPreserved]; exact hSim.nextToken_counter
-        · -- believesLeader_coherence: rustHolder rPost = none, vacuous.
-          intro sl hSl; rw [hRustPost] at hSl; cases hSl
-      · -- Pre-state entry is active (not released). Fire the three-step
-        -- Leslie sub-trace.
-        have hReleasedFalse : slPre.isReleased = false := by
-          cases hxx : slPre.isReleased
-          · rfl
-          · exact absurd hxx hActive
-        -- `rustHolder rPre = some slPre`
-        have hRustPre : rustHolder rPre = some slPre := by
-          unfold rustHolder
-          rw [hKey] at hPreEntry
-          rw [hPreEntry]
-          simp [hReleasedFalse]
-        -- Leslie principal + token — now uses `slPre.leaseToken`.
-        let p : Fin n := ownerToFinN n hn slPre.owner
-        let token : Nat := slPre.leaseToken
-        have hHolder : mPre.lockHolder = some p := by
-          have := hSim.holder_eq
-          rw [hRustPre] at this
-          exact this
-        have hLeaseActive : mPre.leaseActive = true := by
-          have := hSim.leaseActive_eq
-          rw [hRustPre] at this
-          simp at this
-          exact this
-        have hMyToken : mPre.myToken p = token := hSim.token_eq slPre hRustPre
-        have hNextTok : token + 1 = mPre.nextToken :=
-          hSim.nextToken_coherence slPre hRustPre
-        -- Build the three intermediate abstract states.
-        let m1 : MsgLeaseState n :=
-          { mPre with network := mPre.network ++ [Msg.releaseReq p token] }
-        let m2 : MsgLeaseState n :=
-          { m1 with
-            lockHolder := none
-            leaseActive := false
-            network := m1.network.erase (Msg.releaseReq p token) ++
-              [Msg.releaseResp p token] }
-        let m3 : MsgLeaseState n :=
-          { m2 with
-            believesLeader := fun q => if q = p then false else m2.believesLeader q
-            network := m2.network.erase (Msg.releaseResp p token) }
-        have hStep1 : (msgLeaseSpec n).toSpec.next mPre m1 := by
-          refine ⟨MsgLeaseAction.sendReleaseReq p, trivial, ?_⟩
-          show m1 = { mPre with network := mPre.network ++ [Msg.releaseReq p (mPre.myToken p)] }
-          rw [hMyToken]
-        have hStep2 : (msgLeaseSpec n).toSpec.next m1 m2 := by
-          refine ⟨MsgLeaseAction.processRelease p token, ?_, ?_⟩
-          · refine ⟨?_, ?_, ?_, ?_⟩
-            · show Msg.releaseReq p token ∈ mPre.network ++ [Msg.releaseReq p token]
-              exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
-            · exact hHolder
-            · exact hLeaseActive
-            · exact hNextTok
-          · rfl
-        have hStep3 : (msgLeaseSpec n).toSpec.next m2 m3 := by
-          refine ⟨MsgLeaseAction.recvReleaseResp p token, ?_, ?_⟩
-          · refine ⟨?_, ?_, ?_⟩
-            · show Msg.releaseResp p token ∈
-                  m1.network.erase (Msg.releaseReq p token) ++
-                    [Msg.releaseResp p token]
-              exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
-            · exact hMyToken
-            · intro t hmem
-              simp only [show m2.network =
-                  m1.network.erase (Msg.releaseReq p token) ++
-                    [Msg.releaseResp p token] from rfl] at hmem
-              have h1 : m1.network.erase (Msg.releaseReq p token) = [] := by
-                show (mPre.network ++ [Msg.releaseReq p token]).erase
-                     (Msg.releaseReq p token) = []
-                rw [hSim.network_clean, List.nil_append]
-                simp
-              rw [h1] at hmem
-              simp at hmem
-          · rfl
-        refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
-        refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-        · -- network_clean: m3.network = [].
-          show m2.network.erase (Msg.releaseResp p token) = []
-          have hm1 : m1.network = mPre.network ++ [Msg.releaseReq p token] := rfl
-          have hm1_erase : m1.network.erase (Msg.releaseReq p token) = [] := by
-            rw [hm1, hSim.network_clean, List.nil_append]
+      -- Sub-case on whether `(lock.stored).key = k` (focus) vs not (stutter).
+      by_cases hKeyEqK : (lock.stored).key = k
+      · -- Focus-key release. Derive `rustHolderAtKey k rPost = none`.
+        have hRustPost : rustHolderAtKey k rPost = none := by
+          unfold rustHolderAtKey
+          by_cases hDel : opts.deleteOnRelease = true
+          · simp only [hDel, if_true] at hPost
+            rw [hKeyEqK] at hPost
+            unfold StorageMap.dom at hPost
+            cases hx : rPost.items k with
+            | none => rfl
+            | some sl =>
+              exfalso; apply hPost; rw [hx]; rfl
+          · simp only [hDel] at hPost
+            rw [hKeyEqK] at hPost
+            obtain ⟨_, slPost, hPostEntry, hPostReleased, _, _⟩ := hPost
+            cases hx : rPost.items k with
+            | none => rfl
+            | some sl =>
+              rw [hx] at hPostEntry
+              have hslEq : sl = slPost := by injection hPostEntry
+              subst hslEq
+              simp [hPostReleased]
+        -- Sub-case on whether pre-state's `k` entry is "active".
+        by_cases hActive : slPre.isReleased = true
+        · -- Pre-state entry already soft-released → `rustHolderAtKey k rPre = none`
+          -- → `mPre.lockHolder = none`. Leslie stutters.
+          refine ⟨mPre, Star.refl, ?_⟩
+          have hRustPre : rustHolderAtKey k rPre = none := by
+            unfold rustHolderAtKey
+            rw [hKeyEqK] at hPreEntry
+            rw [hPreEntry]
+            simp [hActive]
+          refine ⟨hSim.network_clean, ?_, ?_, ?_, ?_, ?_, ?_⟩
+          · rw [hRustPost]
+            have := hSim.holder_eq; rw [hRustPre] at this; exact this
+          · intro sl hSl; rw [hRustPost] at hSl; cases hSl
+          · rw [hRustPost]
+            have := hSim.leaseActive_eq; rw [hRustPre] at this; exact this
+          · intro sl hSl; rw [hRustPost] at hSl; cases hSl
+          · rw [hCtrPreserved k]; exact hSim.nextToken_counter
+          · intro sl hSl; rw [hRustPost] at hSl; cases hSl
+        · -- Pre-state entry is active (not released). Fire the three-step
+          -- Leslie sub-trace.
+          have hReleasedFalse : slPre.isReleased = false := by
+            cases hxx : slPre.isReleased
+            · rfl
+            · exact absurd hxx hActive
+          -- `rustHolderAtKey k rPre = some slPre`.
+          have hRustPre : rustHolderAtKey k rPre = some slPre := by
+            unfold rustHolderAtKey
+            rw [hKeyEqK] at hPreEntry
+            rw [hPreEntry]
+            simp [hReleasedFalse]
+          -- Leslie principal + token — uses `slPre.leaseToken`.
+          let p : Fin n := ownerToFinN n hn slPre.owner
+          let token : Nat := slPre.leaseToken
+          have hHolder : mPre.lockHolder = some p := by
+            have := hSim.holder_eq
+            rw [hRustPre] at this
+            exact this
+          have hLeaseActive : mPre.leaseActive = true := by
+            have := hSim.leaseActive_eq
+            rw [hRustPre] at this
+            simp at this
+            exact this
+          have hMyToken : mPre.myToken p = token := hSim.token_eq slPre hRustPre
+          have hNextTok : token + 1 = mPre.nextToken :=
+            hSim.nextToken_coherence slPre hRustPre
+          -- Build the three intermediate abstract states.
+          let m1 : MsgLeaseState n :=
+            { mPre with network := mPre.network ++ [Msg.releaseReq p token] }
+          let m2 : MsgLeaseState n :=
+            { m1 with
+              lockHolder := none
+              leaseActive := false
+              network := m1.network.erase (Msg.releaseReq p token) ++
+                [Msg.releaseResp p token] }
+          let m3 : MsgLeaseState n :=
+            { m2 with
+              believesLeader := fun q => if q = p then false else m2.believesLeader q
+              network := m2.network.erase (Msg.releaseResp p token) }
+          have hStep1 : (msgLeaseSpec n).toSpec.next mPre m1 := by
+            refine ⟨MsgLeaseAction.sendReleaseReq p, trivial, ?_⟩
+            show m1 = { mPre with network := mPre.network ++ [Msg.releaseReq p (mPre.myToken p)] }
+            rw [hMyToken]
+          have hStep2 : (msgLeaseSpec n).toSpec.next m1 m2 := by
+            refine ⟨MsgLeaseAction.processRelease p token, ?_, ?_⟩
+            · refine ⟨?_, ?_, ?_, ?_⟩
+              · show Msg.releaseReq p token ∈ mPre.network ++ [Msg.releaseReq p token]
+                exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+              · exact hHolder
+              · exact hLeaseActive
+              · exact hNextTok
+            · rfl
+          have hStep3 : (msgLeaseSpec n).toSpec.next m2 m3 := by
+            refine ⟨MsgLeaseAction.recvReleaseResp p token, ?_, ?_⟩
+            · refine ⟨?_, ?_, ?_⟩
+              · show Msg.releaseResp p token ∈
+                    m1.network.erase (Msg.releaseReq p token) ++
+                      [Msg.releaseResp p token]
+                exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+              · exact hMyToken
+              · intro t hmem
+                simp only [show m2.network =
+                    m1.network.erase (Msg.releaseReq p token) ++
+                      [Msg.releaseResp p token] from rfl] at hmem
+                have h1 : m1.network.erase (Msg.releaseReq p token) = [] := by
+                  show (mPre.network ++ [Msg.releaseReq p token]).erase
+                       (Msg.releaseReq p token) = []
+                  rw [hSim.network_clean, List.nil_append]
+                  simp
+                rw [h1] at hmem
+                simp at hmem
+            · rfl
+          refine ⟨m3, Star.step hStep1 (Star.step hStep2 (Star.single hStep3)), ?_⟩
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+          · -- network_clean: m3.network = [].
+            show m2.network.erase (Msg.releaseResp p token) = []
+            have hm1 : m1.network = mPre.network ++ [Msg.releaseReq p token] := rfl
+            have hm1_erase : m1.network.erase (Msg.releaseReq p token) = [] := by
+              rw [hm1, hSim.network_clean, List.nil_append]
+              simp
+            show (m1.network.erase (Msg.releaseReq p token) ++
+                    [Msg.releaseResp p token]).erase (Msg.releaseResp p token) = []
+            rw [hm1_erase, List.nil_append]
             simp
-          show (m1.network.erase (Msg.releaseReq p token) ++
-                  [Msg.releaseResp p token]).erase (Msg.releaseResp p token) = []
-          rw [hm1_erase, List.nil_append]
-          simp
-        · rw [hRustPost]
-        · intro sl hSl; rw [hRustPost] at hSl; cases hSl
-        · rw [hRustPost]
-        · intro sl hSl; rw [hRustPost] at hSl; cases hSl
-        · -- nextToken_counter: counter preserved + processRelease doesn't bump nextToken.
-          show rPost.nextLeaseToken = m3.nextToken
-          show rPost.nextLeaseToken = mPre.nextToken
-          rw [hCtrPreserved]; exact hSim.nextToken_counter
-        · -- believesLeader_coherence: `rustHolder rPost = none`,
-          -- vacuously true.
-          intro sl hSl; rw [hRustPost] at hSl; cases hSl
+          · rw [hRustPost]
+          · intro sl hSl; rw [hRustPost] at hSl; cases hSl
+          · rw [hRustPost]
+          · intro sl hSl; rw [hRustPost] at hSl; cases hSl
+          · -- nextToken_counter at k: preserved + processRelease doesn't bump nextToken.
+            show rPost.nextLeaseTokenAt k = m3.nextToken
+            show rPost.nextLeaseTokenAt k = mPre.nextToken
+            rw [hCtrPreserved k]; exact hSim.nextToken_counter
+          · -- believesLeader_coherence: `rustHolderAtKey k rPost = none`, vacuous.
+            intro sl hSl; rw [hRustPost] at hSl; cases hSl
+      · -- Non-focus-key release. The storage entry at `k` is unchanged
+        -- by the frame clause; counter at `k` is preserved. Stutter.
+        refine ⟨mPre, Star.refl, ?_⟩
+        apply stutter
+        exact hFrame k (fun h => hKeyEqK h.symm)
 
 /-! ## Top theorem: trace refinement
 
@@ -848,17 +837,18 @@ inductive RustStep : RustState → RustState → Prop where
   | acquire
       (pre post : RustState) (owner : OwnerName) (now : Instant)
       (opts : AcquireOptions) (r : AcquireResult)
-      -- Primary-key scoping (Phase 3 D, 2026-04-19). The refinement is
-      -- single-key per `SimRel.primaryKey`; `RustStep` only models
-      -- acquires that target the distinguished primary key. Multi-key
-      -- generalization is deferred to future work (see
-      -- `docs/bridge-plan.md` §12 D3 "multi-key lift" non-goal).
-      (hKeyPrim : opts.key = primaryKey)
       -- Contract body: the conjunction of ensures clauses for `acquire_nonblock`.
       -- See `VerusContracts.acquire_contract` for the source mapping.
+      --
+      -- Multi-key lift (2026-04-19): the `hKeyPrim` parameter is gone;
+      -- acquires on any key are modelled. The target key is exposed via
+      -- `opts.key` and the per-call refinement proof dispatches on
+      -- `opts.key = k` (focus key) vs `opts.key ≠ k` (stutter on k).
       (hContract :
         (match r with
-          | .err => post.items = pre.items ∧ post.nextLeaseToken = pre.nextLeaseToken
+          | .err =>
+              post.items = pre.items ∧
+              (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
           | .ok item =>
               post.items.dom item.stored.key ∧
               post.items item.stored.key = some item.stored ∧
@@ -870,9 +860,10 @@ inductive RustStep : RustState → RustState → Prop where
               post.usedRvns item.stored.rvn ∧
               (pre.items item.stored.key = none ∨
                ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
-              -- Ghost lease-token stamp + counter bump (Phase 3 D).
-              item.stored.leaseToken = pre.nextLeaseToken ∧
-              post.nextLeaseToken = pre.nextLeaseToken + 1) ∧
+              -- Per-key ghost lease-token stamp + counter bump.
+              item.stored.leaseToken = pre.nextLeaseTokenAt opts.key ∧
+              post.nextLeaseTokenAt opts.key = pre.nextLeaseTokenAt opts.key + 1 ∧
+              (∀ k, k ≠ opts.key → post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)) ∧
         (∀ k, k ≠ opts.key → post.items k = pre.items k) ∧
         (∀ x, pre.usedRvns x → post.usedRvns x)) :
       RustStep pre post
@@ -882,19 +873,17 @@ inductive RustStep : RustState → RustState → Prop where
       (now : Instant)
       (opts : Option (Option (List Nat)))
       (r : HeartbeatResult)
-      -- Primary-key scoping (Phase 3 D).
-      (hKeyPrim : (lockPre.stored).key = primaryKey)
       -- Contract body from `VerusContracts.heartbeat_contract`.
       (hContract :
         (match r with
           | .err =>
               post.items = pre.items ∧
-              post.nextLeaseToken = pre.nextLeaseToken ∧
+              (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k) ∧
               lockPost = lockPre
           | .leaseExpired =>
               lockPre.isExpiredSpec now ∧
               post.items = pre.items ∧
-              post.nextLeaseToken = pre.nextLeaseToken ∧
+              (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k) ∧
               lockPost = lockPre
           | .ok =>
               (lockPost.stored).key = (lockPre.stored).key ∧
@@ -914,9 +903,9 @@ inductive RustStep : RustState → RustState → Prop where
                      sl.leaseToken = (lockPre.stored).leaseToken) ∧
               post.items.dom (lockPost.stored).key ∧
               post.items (lockPost.stored).key = some (lockPost.stored) ∧
-              -- Lease-token preserved + counter unchanged (Phase 3 D).
+              -- Lease-token preserved + per-key counters unchanged.
               (lockPost.stored).leaseToken = (lockPre.stored).leaseToken ∧
-              post.nextLeaseToken = pre.nextLeaseToken) ∧
+              (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)) ∧
         (∀ k, k ≠ (lockPre.stored).key → post.items k = pre.items k) ∧
         (∀ x, pre.usedRvns x → post.usedRvns x)) :
       RustStep pre post
@@ -925,8 +914,6 @@ inductive RustStep : RustState → RustState → Prop where
       (lock : LockItem)
       (opts : ReleaseOptions)
       (r : ReleaseResult)
-      -- Primary-key scoping (Phase 3 D).
-      (hKeyPrim : (lock.stored).key = primaryKey)
       -- Contract body from `VerusContracts.release_contract`.
       (hContract :
         (match r with
@@ -946,8 +933,8 @@ inductive RustStep : RustState → RustState → Prop where
                        sl.owner = (lock.stored).owner ∧
                        sl.rvn = (lock.stored).rvn))) ∧
         (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k) ∧
-        -- Counter preserved by release (Phase 3 D).
-        post.nextLeaseToken = pre.nextLeaseToken) :
+        -- Per-key counters preserved by release.
+        (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)) :
       RustStep pre post
 
 /-! ## Cross-layer refinement invariants
@@ -1013,21 +1000,31 @@ the Verus ghost lease-token counter. Specifically:
   The `isReleased`-alignment conjunct was absorbed into the
   strengthened heartbeat contract. -/
 
-/-- Bridge invariant consumed by `acquire_refines`: after a successful
-    `acquire_nonblock`, the fresh item's `leaseToken` equals
+/-- Bridge invariant consumed by `acquire_refines` when the acquire
+    targets the focus key `k`: the fresh item's `leaseToken` equals
     `mPre.nextToken`.
 
     **Phase 3 D (2026-04-19) — a theorem derived from contract +
-    `SimRelV2.nextToken_counter`, no axioms involved.** -/
+    `SimRelV2.nextToken_counter`, no axioms involved.**
+
+    **Multi-key lift (2026-04-19)**: requires the sub-hypothesis
+    `opts.key = k`; without it the contract-side `rPre.nextLeaseTokenAt
+    opts.key` doesn't reduce to `rPre.nextLeaseTokenAt k` and the
+    simulation's `nextToken_counter` (which speaks about key `k`)
+    doesn't fire. Used only in `acquire_refines`' focus-key branch,
+    where this equation is available. -/
 theorem acquire_bridge_inv
-    {n : Nat} (hn : n ≥ 1)
+    {n : Nat} (hn : n ≥ 1) (k : LockKey)
     (rPre rPost : RustState) (owner : OwnerName) (now : Instant)
     (opts : AcquireOptions) (result : AcquireResult)
     (mPre : MsgLeaseState n)
-    (hSim : SimRelV2 hn rPre mPre)
+    (hSim : SimRelV2 hn k rPre mPre)
+    (hKeyEq : opts.key = k)
     (hContract :
       (match result with
-        | .err => rPost.items = rPre.items ∧ rPost.nextLeaseToken = rPre.nextLeaseToken
+        | .err =>
+            rPost.items = rPre.items ∧
+            (∀ k, rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k)
         | .ok item =>
             rPost.items.dom item.stored.key ∧
             rPost.items item.stored.key = some item.stored ∧
@@ -1039,8 +1036,9 @@ theorem acquire_bridge_inv
             rPost.usedRvns item.stored.rvn ∧
             (rPre.items item.stored.key = none ∨
              ∃ sl, rPre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
-            item.stored.leaseToken = rPre.nextLeaseToken ∧
-            rPost.nextLeaseToken = rPre.nextLeaseToken + 1) ∧
+            item.stored.leaseToken = rPre.nextLeaseTokenAt opts.key ∧
+            rPost.nextLeaseTokenAt opts.key = rPre.nextLeaseTokenAt opts.key + 1 ∧
+            (∀ k, k ≠ opts.key → rPost.nextLeaseTokenAt k = rPre.nextLeaseTokenAt k)) ∧
       (∀ k, k ≠ opts.key → rPost.items k = rPre.items k) ∧
       (∀ x, rPre.usedRvns x → rPost.usedRvns x)) :
     ∀ item, result = AcquireResult.ok item →
@@ -1049,8 +1047,8 @@ theorem acquire_bridge_inv
   obtain ⟨hEnsures, _hFrame, _hRvnMono⟩ := hContract
   rw [hEq] at hEnsures
   obtain ⟨_hDom, _hPostEntry, _hKeyOpts, _hOwner, _hReleasedFalse, _hAcqAt,
-          _hRvnFresh, _hRvnUsedPost, _hPreState, hStamp, _hCtrBump⟩ := hEnsures
-  rw [hStamp]
+          _hRvnFresh, _hRvnUsedPost, _hPreState, hStamp, _hCtrBump, _hCtrFrame⟩ := hEnsures
+  rw [hStamp, hKeyEq]
   exact hSim.nextToken_counter
 
 /-! ### `heartbeat_bridge_inv_residual` — ELIMINATED
@@ -1085,12 +1083,12 @@ obligations (with the bridge invariants supplied by the axioms above) and
 concatenates via `Star.trans`. -/
 
 theorem ddb_lock_rs_refines_msg_lease_lock
-    {n : Nat} (hn : n ≥ 1)
+    {n : Nat} (hn : n ≥ 1) (k : LockKey)
     (rInit rFinal : RustState) (mInit : MsgLeaseState n)
-    (hSim : SimRelV2 hn rInit mInit)
+    (hSim : SimRelV2 hn k rInit mInit)
     (hTrace : Star RustStep rInit rFinal) :
     ∃ (mFinal : MsgLeaseState n),
-      Star (msgLeaseSpec n).toSpec.next mInit mFinal ∧ SimRelV2 hn rFinal mFinal := by
+      Star (msgLeaseSpec n).toSpec.next mInit mFinal ∧ SimRelV2 hn k rFinal mFinal := by
   induction hTrace generalizing mInit with
   | refl =>
     -- Zero-step trace: Leslie stutters.
@@ -1099,30 +1097,22 @@ theorem ddb_lock_rs_refines_msg_lease_lock
     rename_i rA rB rC
     -- hStep : RustStep rA rB
     -- hRest : Star RustStep rB rC
-    -- ih : ∀ mInit, SimRelV2 hn rB mInit → ∃ mFinal, Star next mInit mFinal ∧ SimRelV2 hn rC mFinal
     cases hStep with
-    | acquire owner now opts r hKeyPrim hContract =>
-      -- Fire `acquire_refines` on rA → rB, obtaining a Leslie sub-trace from
-      -- mInit to some m'. Phase 3 D: no bridge axiom needed — the fresh
-      -- RVN's leaseToken claim is provable from contract + hSim.
+    | acquire owner now opts r hContract =>
+      -- Fire `acquire_refines` on rA → rB at focus key `k`. Internal
+      -- case split on `opts.key = k` (focus) vs not (stutter).
       obtain ⟨m', hStar_pre, hSim'⟩ :=
-        acquire_refines hn rA rB owner now opts r mInit hSim hKeyPrim hContract
+        acquire_refines hn k rA rB owner now opts r mInit hSim hContract
       obtain ⟨mFinal, hStar_tail, hSimFinal⟩ := ih m' hSim'
       exact ⟨mFinal, Star.trans hStar_pre hStar_tail, hSimFinal⟩
-    | heartbeat lockPre lockPost now opts r hKeyPrim hContract =>
-      -- Fix 2 (2026-04-19 later): `heartbeat_refines` no longer
-      -- requires a bridge hypothesis. The `believesLeader` fact is
-      -- derived from `SimRelV2.believesLeader_coherence` in the per-
-      -- call proof; conjunct (2) `isReleased` alignment was absorbed
-      -- into the strengthened heartbeat contract by Fix 1.
+    | heartbeat lockPre lockPost now opts r hContract =>
       obtain ⟨m', hStar_pre, hSim'⟩ :=
-        heartbeat_refines hn rA rB lockPre lockPost now opts r mInit hSim
-          hKeyPrim hContract
+        heartbeat_refines hn k rA rB lockPre lockPost now opts r mInit hSim hContract
       obtain ⟨mFinal, hStar_tail, hSimFinal⟩ := ih m' hSim'
       exact ⟨mFinal, Star.trans hStar_pre hStar_tail, hSimFinal⟩
-    | release lock opts r hKeyPrim hContract =>
+    | release lock opts r hContract =>
       obtain ⟨m', hStar_pre, hSim'⟩ :=
-        release_refines hn rA rB lock opts r mInit hSim hKeyPrim hContract
+        release_refines hn k rA rB lock opts r mInit hSim hContract
       obtain ⟨mFinal, hStar_tail, hSimFinal⟩ := ih m' hSim'
       exact ⟨mFinal, Star.trans hStar_pre hStar_tail, hSimFinal⟩
 
@@ -1230,19 +1220,27 @@ private theorem star_gives_safety_exec {n : Nat} (hn : n ≥ 1)
     simp [TLA.action_pred, TLA.exec.drop]
     exact hEnext k
 
-theorem ddb_lock_rs_writes_serialized
-    {n : Nat} (hn : n ≥ 1)
+/-- Per-key safety transfer: for every lock key `k`, any Rust trace
+    from `rInit` to `rFinal` that starts at a simulation-related
+    Leslie init state ends at a reachable Leslie state whose journal
+    is sorted.
+
+    Multi-key lift (2026-04-19): parameterised by `k`. The top
+    theorem for the Rust side is now
+    `∀ k : LockKey, ddb_lock_rs_writes_serialized_at k`. -/
+theorem ddb_lock_rs_writes_serialized_at
+    {n : Nat} (hn : n ≥ 1) (k : LockKey)
     (rInit rFinal : RustState) (mInit : MsgLeaseState n)
     (hInit : (msgLeaseSpec n).init mInit)
-    (hSim : SimRelV2 hn rInit mInit)
+    (hSim : SimRelV2 hn k rInit mInit)
     (hTrace : Star RustStep rInit rFinal) :
     ∃ (mFinal : MsgLeaseState n),
       Star (msgLeaseSpec n).toSpec.next mInit mFinal ∧
-      SimRelV2 hn rFinal mFinal ∧
+      SimRelV2 hn k rFinal mFinal ∧
       LeaseLock.Sorted (fun e₁ e₂ => LeaseLock.entry_lt e₁ e₂) mFinal.journal := by
   -- Step 1: apply the trace-refinement theorem to obtain the Leslie trace.
   obtain ⟨mFinal, hStar, hSimFinal⟩ :=
-    ddb_lock_rs_refines_msg_lease_lock hn rInit rFinal mInit hSim hTrace
+    ddb_lock_rs_refines_msg_lease_lock hn k rInit rFinal mInit hSim hTrace
   refine ⟨mFinal, hStar, hSimFinal, ?_⟩
   -- Step 2: package the Star into an exec satisfying safety.
   obtain ⟨e, L, _hE0, hEL, hSafety⟩ := star_gives_safety_exec hn hStar hInit

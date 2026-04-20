@@ -66,16 +66,22 @@ open DdbLockBridge.Refinement
 open MsgLeaseLock
 
 /-- **EXPECTED TO FAIL TO COMPILE.** If this type-checks, the axiom
-    set used by `ddb_lock_rs_writes_serialized` is inconsistent.
+    set used by `ddb_lock_rs_writes_serialized_at` is inconsistent.
     See the module docstring for the historical context and the
-    Phase 3 D fix. -/
+    Phase 3 D fix.
+
+    Multi-key lift (2026-04-19): `SimRelV2` now takes a `k : LockKey`
+    parameter. The removed axioms (`rvn_fresh_matches_nextToken`,
+    `heartbeat_bridge_inv`) are still absent, so the example still
+    fails to compile — now via "unknown identifier" on those two
+    names. -/
 example
-    {n : Nat} (hn : n ≥ 1)
+    {n : Nat} (hn : n ≥ 1) (k : LockKey)
     (rPre : RustState) (mPre : MsgLeaseState n)
     (lockPre lockPost : LockItem)
     (slPre : StoredLock)
-    (hSim : SimRelV2 hn rPre mPre)
-    (hRustPre : rustHolder rPre = some slPre)
+    (hSim : SimRelV2 hn k rPre mPre)
+    (hRustPre : rustHolderAtKey k rPre = some slPre)
     (hSlRvn : slPre.rvn = (lockPre.stored).rvn)
     (hFresh : ¬ rPre.usedRvns (lockPost.stored).rvn)
     (result : HeartbeatResult)
