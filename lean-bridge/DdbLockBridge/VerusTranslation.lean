@@ -342,6 +342,90 @@ are individually smaller and auditable point-wise).
 
 namespace VerusContracts
 
+/-- `acquire_contract` — proved from
+    `VerusTranslation.generated_acquire_ensures`. See
+    `VerusTranslation.lean` for the generated-side axiom that is the
+    trust edge to the Verus→Lean bridge, and
+    `crates/ddb-lock-core-verify/src/protocol/acquire.rs:89-153` for
+    the Rust-verified source.
+
+    Body: identical to the former `axiom acquire_contract` (Flavor A
+    is a trust-edge reshape, not a semantic change). -/
+theorem acquire_contract
+    (pre post : RustState)
+    (owner : OwnerName)
+    (now : Instant)
+    (opts : AcquireOptions)
+    (r : AcquireResult) :
+    (match r with
+      | .err =>
+          post.items = pre.items ∧
+          (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
+      | .ok item =>
+          post.items.dom item.stored.key ∧
+          post.items item.stored.key = some item.stored ∧
+          item.stored.key = opts.key ∧
+          item.stored.owner = owner ∧
+          item.stored.isReleased = false ∧
+          item.acquiredAt = now ∧
+          ¬ pre.usedRvns item.stored.rvn ∧
+          post.usedRvns item.stored.rvn ∧
+          (pre.items item.stored.key = none ∨
+           ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
+          item.stored.leaseToken = pre.nextLeaseTokenAt opts.key ∧
+          post.nextLeaseTokenAt opts.key = pre.nextLeaseTokenAt opts.key + 1 ∧
+          (∀ k, k ≠ opts.key → post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)) ∧
+    (∀ k, k ≠ opts.key → post.items k = pre.items k) ∧
+    (∀ x, pre.usedRvns x → post.usedRvns x) :=
+  DdbLockBridge.VerusTranslation.generated_acquire_ensures pre post owner now opts r
+
+/-- `heartbeat_contract` — proved from
+    `VerusTranslation.generated_heartbeat_ensures`. See
+    `VerusTranslation.lean` for the generated-side axiom that is the
+    trust edge to the Verus→Lean bridge, and
+    `crates/ddb-lock-core-verify/src/protocol/heartbeat.rs:42-123` for
+    the Rust-verified source.
+
+    Body: identical to the former `axiom heartbeat_contract`. -/
+theorem heartbeat_contract
+    (preStorage postStorage : RustState)
+    (preLock postLock : LockItem)
+    (now : Instant)
+    (optsNewData : Option (Option (List Nat)))
+    (r : HeartbeatResult) :
+    (match r with
+      | .err =>
+          postStorage.items = preStorage.items ∧
+          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k) ∧
+          postLock = preLock
+      | .leaseExpired =>
+          preLock.isExpiredSpec now ∧
+          postStorage.items = preStorage.items ∧
+          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k) ∧
+          postLock = preLock
+      | .ok =>
+          (postLock.stored).key = (preLock.stored).key ∧
+          (postLock.stored).owner = (preLock.stored).owner ∧
+          (postLock.stored).isReleased = (preLock.stored).isReleased ∧
+          (preLock.stored).isReleased = false ∧
+          postLock.acquiredAt = now ∧
+          ¬ preStorage.usedRvns (postLock.stored).rvn ∧
+          postStorage.usedRvns (postLock.stored).rvn ∧
+          preStorage.items.dom (preLock.stored).key ∧
+          (∃ sl, preStorage.items (preLock.stored).key = some sl ∧
+                 sl.owner = (preLock.stored).owner ∧
+                 sl.rvn = (preLock.stored).rvn ∧
+                 sl.isReleased = false ∧
+                 sl.leaseToken = (preLock.stored).leaseToken) ∧
+          postStorage.items.dom (postLock.stored).key ∧
+          postStorage.items (postLock.stored).key = some (postLock.stored) ∧
+          (postLock.stored).leaseToken = (preLock.stored).leaseToken ∧
+          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k)) ∧
+    (∀ k, k ≠ (preLock.stored).key → postStorage.items k = preStorage.items k) ∧
+    (∀ x, preStorage.usedRvns x → postStorage.usedRvns x) :=
+  DdbLockBridge.VerusTranslation.generated_heartbeat_ensures
+    preStorage postStorage preLock postLock now optsNewData r
+
 /-- `release_contract` — proved from
     `VerusTranslation.generated_release_ensures`. See
     `VerusTranslation.lean` for the generated-side axiom that is the

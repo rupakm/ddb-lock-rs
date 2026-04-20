@@ -169,71 +169,30 @@ axiom AcquireOptions : Type
 axiom AcquireOptions.key : AcquireOptions → LockKey
 axiom AcquireOptions.leaseDuration : AcquireOptions → Nat  -- opaque stand-in
 
-axiom acquire_contract
-    (pre post : RustState)
-    (owner : OwnerName)
-    (now : Instant)
-    (opts : AcquireOptions)
-    (r : AcquireResult) :
-    -- Ensures, lines 96-116 of acquire.rs:
-    --   * Err case: storage unchanged.
-    --   * Ok case: storage contains item.stored.key mapped to item.stored;
-    --              item.stored fields match opts + owner + now + fresh_rvn;
-    --              item.stored.is_released = false.
-    --   * Ok case: RVN freshness (!old(gen).used.contains(rvn) ∧ used.contains(rvn)).
-    --   * All cases: old(gen).used ⊆ gen.used.
-    --   * Frame clause (added 2026-04-19, stretch goal 4 per §12 D3):
-    --     non-target keys unchanged. Derived from the trait
-    --     `put_if_absent` / `update_if` `Ok` ensures in
-    --     `ddb-lock-core-verify/src/storage.rs:168-171` and `:190-193`
-    --     (the `forall |k| ... k == item.key ∨ (old.dom(k) ∧ self[k] = old[k])`
-    --     clauses). The Err branches either leave storage unchanged
-    --     (trait `Err(_) => post = pre`) or never fire (put_if_absent's
-    --     `ConditionalCheckFailed` keeps storage equal per the trait);
-    --     in the `AcquireError::NotAvailable` case of `acquire.rs:151`,
-    --     no storage mutation happens. So in every branch, non-target
-    --     keys are preserved.
-    (match r with
-      | .err =>
-          post.items = pre.items ∧
-          (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
-      | .ok item =>
-          post.items.dom item.stored.key ∧
-          post.items item.stored.key = some item.stored ∧
-          item.stored.key = opts.key ∧
-          item.stored.owner = owner ∧
-          item.stored.isReleased = false ∧
-          item.acquiredAt = now ∧
-          ¬ pre.usedRvns item.stored.rvn ∧
-          post.usedRvns item.stored.rvn ∧
-          -- Pre-state CAS witness (added 2026-04-19, stretch goal 4 per §12 D3):
-          -- `acquire` succeeds only if the pre-state at the target key is
-          -- either absent (Case 1 via `put_if_absent`) or soft-released
-          -- (Case 2 via `update_if` after the Rust-level `is_released`
-          -- runtime check). Derived from `acquire.rs:121,136` (the
-          -- `Ok(None)` and `Ok(Some(existing)) if existing.is_released`
-          -- match arms) plus the trait's `put_if_absent` Ok ensures
-          -- `!old(self).dom().contains(item.key)` (storage.rs:165) and
-          -- `update_if` Ok ensures `old(self).dom().contains(new.key)`
-          -- (storage.rs:185). The `Ok(Some(_))` active-lock arm (acquire.rs:151)
-          -- returns `Err`, so it cannot reach this branch.
-          (pre.items item.stored.key = none ∨
-           ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
-          -- Per-key ghost lease-token stamp & counter bump (multi-key lift
-          -- 2026-04-19; Phase 3 D soundness fix; see `docs/bridge-plan.md`
-          -- §12 D3). Mirror of the `acquire_nonblock` Ok-branch ensures in
-          -- `ddb-lock-core-verify/src/protocol/acquire.rs`:
-          --   item.stored.lease_token@ == old(storage).ghost_next_lease_token_at(opts.key)
-          --   storage.ghost_next_lease_token_at(opts.key) == old + 1
-          --   ∀ k ≠ opts.key, storage.ghost_next_lease_token_at(k) == old
-          item.stored.leaseToken = pre.nextLeaseTokenAt opts.key ∧
-          post.nextLeaseTokenAt opts.key = pre.nextLeaseTokenAt opts.key + 1 ∧
-          (∀ k, k ≠ opts.key → post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)) ∧
-    -- Frame clause: non-target keys preserved. For `.err` this is
-    -- implied by `post.items = pre.items` above; we restate it so the
-    -- refinement proof has a uniform handle on frame regardless of result.
-    (∀ k, k ≠ opts.key → post.items k = pre.items k) ∧
-    (∀ x, pre.usedRvns x → post.usedRvns x)
+/-! ### `acquire_contract`
+
+Post-Flavor A (§12 D3.5): formerly a monolithic hand-`axiom`, now a
+`theorem` defined in `DdbLockBridge.VerusTranslation` as a direct
+consequence of the generated-side axiom `generated_acquire_ensures`.
+Re-exported via the shared namespace `DdbLockBridge.VerusContracts`.
+
+See `VerusTranslation.lean` for the theorem body. The generated-side
+axiom mirrors `VerusStandalone.acquire_nonblock` at
+`lean-bridge/generated/GeneratedStandalone.lean:155`.
+
+Source mapping (unchanged from the pre-Flavor-A axiom):
+`crates/ddb-lock-core-verify/src/protocol/acquire.rs:89-153` (ensures
+95-116), including:
+
+* Err case: storage unchanged; per-key counters unchanged.
+* Ok case: storage grows with a fresh entry at `item.stored.key`;
+  `item.stored` fields match `opts + owner + now + fresh_rvn`;
+  `item.stored.is_released = false`; RVN freshness; pre-state CAS
+  witness (absent or soft-released); per-key lease-token stamp &
+  counter bump (only at `opts.key`).
+* All cases: `usedRvns` monotone; frame clause (non-target keys
+  unchanged).
+-/
 
 /-! ## `heartbeat` contract
 
@@ -248,101 +207,36 @@ inductive HeartbeatResult
   | leaseExpired
   | err   -- OwnershipLost | Storage _
 
-/-- The `lock` parameter is `&mut LockItem`; we model it as a transition
-    over the lock value itself (`preLock → postLock`).
+/-! ### `heartbeat_contract`
 
-    Frame clause and pre-state CAS witness (added 2026-04-19 alongside
-    `heartbeat_refines`' discharge — stretch goal 4 per §12 D3, mirroring
-    the analogous strengthenings on `acquire_contract` and
-    `release_contract`): derivable from the trait `update_if` Ok ensures
-    in `ddb-lock-core-verify/src/storage.rs:185-193` (pre-state row owner
-    + rvn equal to the expected witnesses; non-target keys unchanged).
-    Heartbeat's body only calls `update_if` on success (the E1 / B3
-    fast-paths short-circuit without touching storage), and the `Err`
-    branch either comes from an `update_if` `ConditionalCheckFailed`
-    (storage unchanged per trait) or a transient `Storage` error (likewise
-    unchanged in the trait's `Err(_)` ensures). So in every branch,
-    non-target keys are preserved; we restate the frame clause here so
-    the refinement proof has a uniform handle. -/
-axiom heartbeat_contract
-    (preStorage postStorage : RustState)
-    (preLock postLock : LockItem)
-    (now : Instant)
-    (optsNewData : Option (Option (List Nat)))  -- `Option<Option<Vec<u8>>>`, opaque
-    (r : HeartbeatResult) :
-    -- Source: heartbeat.rs:49-87.
-    (match r with
-      | .err =>
-          postStorage.items = preStorage.items ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k) ∧
-          postLock = preLock
-      | .leaseExpired =>
-          preLock.isExpiredSpec now ∧
-          postStorage.items = preStorage.items ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k) ∧
-          postLock = preLock
-      | .ok =>
-          -- V4: ownership preserved, RVN rotated, lease timestamp refreshed.
-          (postLock.stored).key = (preLock.stored).key ∧
-          (postLock.stored).owner = (preLock.stored).owner ∧
-          (postLock.stored).isReleased = (preLock.stored).isReleased ∧
-          -- Caller's pre-state isReleased = false (added 2026-04-19):
-          -- derivable from heartbeat.rs:93-96's E1 short-circuit — the
-          -- `.ok` branch only fires after `if lock.stored.is_released`
-          -- returned Err. This is a function-body fact, not a trait fact,
-          -- so it's a legitimate ensures-strengthening (Verus would
-          -- infer it directly from the body).
-          (preLock.stored).isReleased = false ∧
-          postLock.acquiredAt = now ∧
-          -- RVN freshness.
-          ¬ preStorage.usedRvns (postLock.stored).rvn ∧
-          postStorage.usedRvns (postLock.stored).rvn ∧
-          -- Pre-storage witnessed the old row.
-          preStorage.items.dom (preLock.stored).key ∧
-          -- Pre-state CAS witness (added 2026-04-19): the `update_if`
-          -- Ok ensures gives us the entry's rvn + owner at the pre-state.
-          -- Source: `ddb-lock-core-verify/src/storage.rs:185-189` via
-          -- `heartbeat.rs:112` call site. Load-bearing for the Leslie
-          -- sub-trace's `processHeartbeat` / `recvHeartbeatResp` gates.
-          --
-          -- Phase 3 D (2026-04-19): the CAS witness is strengthened to
-          -- also expose the pre-state row's `leaseToken`. This is the
-          -- Verus-side protocol-level precondition: when the domain
-          -- contains the key and rvn+owner match, the stored row's
-          -- lease_token stamp equals `preLock.stored.leaseToken` — see
-          -- `heartbeat.rs`'s `requires` clause. Load-bearing for the
-          -- Lean proof that SimRelV2's `token_eq` / `nextToken_coherence`
-          -- transfer across a heartbeat rotation without a bridge axiom.
-          --
-          -- E1 fix (2026-04-19 later session): the CAS witness also
-          -- includes `sl.isReleased = false`. Heartbeat is now wired to
-          -- `update_if(..., expect_is_released=false, ...)` in the Rust
-          -- protocol layer; the trait's strengthened ensures guarantee
-          -- `old(self).ghost_items()[new.key].is_released == false` on
-          -- `Ok(())`. This eliminates the refinement-layer invariant
-          -- `heartbeat_bridge_inv_residual` conjunct (2) (storage
-          -- `isReleased` alignment) — it's now a theorem-from-contract.
-          (∃ sl, preStorage.items (preLock.stored).key = some sl ∧
-                 sl.owner = (preLock.stored).owner ∧
-                 sl.rvn = (preLock.stored).rvn ∧
-                 sl.isReleased = false ∧
-                 sl.leaseToken = (preLock.stored).leaseToken) ∧
-          -- Post-storage contains the new stored value at the same key.
-          postStorage.items.dom (postLock.stored).key ∧
-          postStorage.items (postLock.stored).key = some (postLock.stored) ∧
-          -- Ghost lease-token preservation (Phase 3 D + multi-key lift):
-          -- heartbeat rotates RVN but preserves the lease_token stamp
-          -- AND every key's `nextLeaseTokenAt` counter. Mirror of the
-          -- `heartbeat` Ok-branch ensures in
-          -- `ddb-lock-core-verify/src/protocol/heartbeat.rs`:
-          --   lock.stored.lease_token == old(lock).stored.lease_token
-          --   ∀ k, storage.ghost_next_lease_token_at(k)
-          --       == old(storage).ghost_next_lease_token_at(k)
-          (postLock.stored).leaseToken = (preLock.stored).leaseToken ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k)) ∧
-    -- Frame clause (added 2026-04-19): non-target keys unchanged.
-    (∀ k, k ≠ (preLock.stored).key → postStorage.items k = preStorage.items k) ∧
-    (∀ x, preStorage.usedRvns x → postStorage.usedRvns x)
+Post-Flavor A (§12 D3.5): formerly a monolithic hand-`axiom`, now a
+`theorem` defined in `DdbLockBridge.VerusTranslation` as a direct
+consequence of the generated-side axiom `generated_heartbeat_ensures`.
+Re-exported via the shared namespace `DdbLockBridge.VerusContracts`.
+
+See `VerusTranslation.lean` for the theorem body. The generated-side
+axiom mirrors `VerusStandalone.heartbeat` at
+`lean-bridge/generated/GeneratedStandalone.lean:137`.
+
+Source mapping (unchanged from the pre-Flavor-A axiom):
+`crates/ddb-lock-core-verify/src/protocol/heartbeat.rs:42-123` (ensures
+49-87). Ownership preserved, RVN rotated, lease-token stamp preserved,
+per-key counters all unchanged.
+
+Notes on the Ok-branch conjuncts (kept in the theorem body for
+refinement-proof transparency):
+
+* Pre-state CAS witness: the `update_if` Ok ensures give the pre-state
+  entry's `rvn + owner` equal to the caller-held witnesses, AND (E1
+  fix, 2026-04-19 later session) `sl.isReleased = false`.
+* `preLock.stored.isReleased = false` is a function-body fact
+  (derivable from heartbeat.rs:93-96's E1 short-circuit) — a
+  legitimate ensures strengthening that Verus infers.
+* `sl.leaseToken = (preLock.stored).leaseToken`: the strengthened CAS
+  witness that makes SimRelV2's `token_eq` / `nextToken_coherence`
+  transfer across a heartbeat rotation without a bridge axiom
+  (Phase 3 D landing).
+-/
 
 /-! ## `release` contract
 
