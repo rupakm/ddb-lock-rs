@@ -80,19 +80,32 @@ Z3 discharges each VC independently. For small protocols the discharge time is s
 
 These are the places where naive scaling will produce pain. Each has a mitigation, but the mitigations are engineering work that someone has to do.
 
-### 1. Manual transcription of Verus ensures to Lean axioms
+### 1. Shape-translation between generated Lean and consumed Lean axioms
 
-This is the biggest scaling risk. We have three contract axioms — `acquire_contract`, `heartbeat_contract`, `release_contract` — each ~30 lines of Lean. They are hand-written to mirror the corresponding Verus `ensures` blocks. The hand-writing is error-prone:
+This is the biggest scaling risk. To be precise about where the risk lives, the Verus → Lean path currently has two steps:
 
-- A missing conjunct in the Lean axiom is a silent strengthening (the Lean proof has a stronger hypothesis than Verus proved).
-- A misspelled field name may type-check in Lean but refer to the wrong projection.
-- A sign error (`> vs >=`) is not caught by either Verus or Lean.
+**Step 1 (deterministic).** `verus -V emit-lean=DIR` is a mechanical tool that emits, for every verified Verus exec-function contract, a Lean theorem stub with `:= by sorry`. The stub's body is the ensures clause translated into Lean syntax: field accesses go through `verusField`, match arms through `verusIsVariant`, storage maps through `VerusMap`. Every conjunct in the Verus source is faithfully present. This step is not a risk — it is deterministic compilation.
 
-At 3 contracts × 30 conjuncts = 90 conjuncts, human inspection is tractable. At 30 contracts × 30 conjuncts = 900, human inspection fails.
+**Step 2 (currently manual).** The refinement proof consumes a different file, `lean-bridge/DdbLockBridge/VerusContracts.lean`, containing axioms we hand-wrote. These axioms restate the ensures in the shape of our domain types (`StoredLock : Type` with projection axioms, inductive `AcquireResult`, native `Map`/`Set`) rather than Verus's opaque-wrapper shape (`VerusTy "…"` with `verusField` helpers). The refinement proof's simulation relation and per-call obligations depend on the hand-written shape, not the generated shape.
 
-**Mitigation: Tier 2 discharge via `emit-lean`.** The Verus pipeline emits Lean theorem stubs (`theorem f_contract ... := by sorry`) with the exact shape Verus verified. We did not discharge these sorries; we hand-wrote axioms instead. Discharging them — either by `decide`/`simp`/`unfold` tactics or by directly invoking Verus's Z3-witness proof — gives us a mechanical soundness guarantee.
+The risk lives at step 2:
+- A missing conjunct in the hand-axiom is a silent weakening of what Verus actually proved.
+- A misspelled field-projection axiom may type-check in Lean but refer to a different Verus ensures than the reader thinks.
+- A match-arm translation that collapses `Err(Storage(_))` into just `.err` silently loses payload information.
 
-The investment: 1-2 weeks to build tactic infrastructure that automatically discharges sorry stubs with pattern-based proofs (most are `by rfl` or `by simp`). Once built, adding a new protocol function adds one mechanically-discharged contract. This is the single highest-leverage scaling investment.
+At 3 contracts × 30 conjuncts = 90 conjuncts, hand-inspection catches drift. At 30 × 30 = 900, inspection fails.
+
+**Mitigation: Flavor A — use the generated file directly (committed design).**
+
+We will import `GeneratedStandalone.lean` and `GeneratedVCs.lean` and discharge their sorries mechanically — either via tactic pattern-matching (`decide`, `simp [spec_fn_defs]`, `unfold + rfl` close 80% of the stubs) or by invoking Verus's Z3 witnesses for the remainder. The refinement proof then imports the *generated theorem* rather than our hand-axiom.
+
+This eliminates the shape-translation step entirely. The consumed contract in Lean *is* the contract Verus emitted; there is no second shape to keep in sync.
+
+The cost is architectural: our current refinement proof uses hand-declared opaque types (`StoredLock : Type`) with explicit projection axioms. Migrating to the generated types means either (a) rewriting `SimRelV2` and the three per-call obligations to work directly over `VerusTy "…"` shapes, or (b) writing a translation layer that maps between the two. Option (b) is the smaller lift but trades the elimination of one shape-translation for another.
+
+Investment estimate: 2-4 weeks for a proof engineer familiar with both Verus and Lean. The payoff is that adding a new protocol function adds one mechanically-discharged contract with zero transcription risk. This is the single highest-leverage scaling investment we have identified.
+
+We considered but rejected **Flavor B** (keep the hand-written axioms, add a mechanical equivalence check between the hand-axiom and the generated theorem). Flavor B is a smaller retrofit but preserves two shapes forever. Flavor A removes a shape entirely; it is the right long-term structure.
 
 ### 2. Monolithic `SimRelV2`
 

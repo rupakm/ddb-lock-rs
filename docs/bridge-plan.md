@@ -717,6 +717,72 @@ Three variants were evaluated:
   form isn't formally invoked; the direct generalisation at our
   scale is cleaner (no `Star → Spec` round trip required).
 
+#### D3.5. Flavor A — eliminate hand-transcribed Lean contract axioms by consuming the generated Lean directly [DECIDED 2026-04-20, IMPLEMENTATION COMMITTED]
+
+**Scope.** The refinement proof currently consumes three
+hand-written Lean axioms (`acquire_contract`, `heartbeat_contract`,
+`release_contract` in
+`lean-bridge/DdbLockBridge/VerusContracts.lean`) that are
+hand-transcribed from the corresponding Verus `ensures` blocks.
+Transcription is a manual shape-translation between the
+Verus-emitted generated Lean (opaque `VerusTy "…"` wrappers +
+`verusField` helpers) and our domain-typed Lean (explicit
+`StoredLock : Type` with projection axioms). This is the single
+highest scaling risk documented in
+`docs/retrospective-scaling.md`.
+
+**The two paths, and why we rejected Flavor B.**
+
+The Verus → Lean path has two steps:
+
+1. **Verus source → generated Lean.** Deterministic: `verus -V
+   emit-lean=DIR` emits `GeneratedStandalone.lean` with a `theorem
+   ... := by sorry` stub for every verified exec-function contract,
+   mechanically translated from the Verus `ensures`. Not a risk.
+
+2. **Generated Lean → consumed Lean axioms.** Currently manual: we
+   hand-wrote `VerusContracts.lean` with axioms that restate the
+   ensures in the shape of our domain types. Risk of transcription
+   drift at scale.
+
+**Flavor A (CHOSEN).** Import `GeneratedStandalone.lean` and
+`GeneratedVCs.lean` directly. Discharge the sorries mechanically
+— via tactic pattern-matching (`decide`, `simp [spec_fn_defs]`,
+`unfold + rfl` close most) or by leveraging Verus's Z3 witnesses
+for the rest. The refinement proof imports the *generated theorem*
+rather than our hand-axiom. No second shape to keep in sync.
+
+**Flavor B (rejected).** Keep the hand-written axioms; add a Lean
+tactic or macro proving `hand_axiom ↔ generated_theorem`. Smaller
+retrofit, but preserves two shapes forever; any future contract
+change requires updating both and re-proving the equivalence.
+Flavor A removes a shape entirely.
+
+**Architectural consequence.** Our current `SimRelV2` and the three
+per-call obligations use hand-declared opaque types (`StoredLock :
+Type` with projection axioms). Migrating to the generated types
+requires either (a) rewriting `SimRelV2` and the three obligations
+to work directly over `VerusTy "…"` shapes, or (b) writing a thin
+translation layer between the generated types and our domain types
+(with a one-time proof that the translation preserves the
+contracts). Option (b) is substantially smaller and does not
+require re-engineering the refinement proof.
+
+**Decision**: pursue option (b) — a translation layer — to keep
+the existing refinement proof structure intact. The layer is a
+one-time cost. Once established, adding a new protocol function
+adds a generated theorem mechanically translated into our domain
+types; the refinement proof's obligations consume the domain-typed
+statement; no hand-axiom step.
+
+**Estimate.** 2–4 weeks for a proof engineer familiar with Verus
+and Lean. Expected landing window: before any attempt to scale
+the methodology to a protocol with more than ~10 exec-function
+contracts.
+
+**Status.** Designed and committed to (2026-04-20). Implementation
+pending.
+
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 
 These are NOT gaps to close for the bridge proof per §1. Listed so nothing is forgotten:
