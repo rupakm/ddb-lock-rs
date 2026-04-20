@@ -82,7 +82,12 @@ In English: for any sequence of `acquire` / `heartbeat` / `release` calls over a
 - The threaded `ddb-lock-client` wrapper (above our verification cut).
 - Liveness, timing, and fairness (safety only).
 - Atomicity of storage operations below the `LockStorage` trait interface (we trust DynamoDB's `ConditionExpression` atomicity via a documented trust edge).
-- Multiple `LockKey` instances (single-key scope; multi-key lifts compositionally but is not formalised).
+
+Multiple `LockKey` instances: the refinement has been lifted to
+multi-key. The top theorem quantifies per-key
+(`∀ k : LockKey, ddb_lock_rs_writes_serialized_at k`) with
+non-interference across keys supplied by the trait's existing frame
+clauses.
 
 See §8 for the full limitations discussion.
 
@@ -380,14 +385,14 @@ Runtime overhead of verification artifacts on production:
 
 ### 7.2 What the TCB looks like
 
-The top theorem depends on 24 axioms:
+The top theorem depends on 23 axioms:
 
 | Category | Count | Example |
 |---|---|---|
 | Lean kernel | 3 | `propext`, `Classical.choice`, `Quot.sound` |
 | Opaque Rust types | 8 | `LockKey`, `StoredLock`, `Rvn`, ... |
 | Field projections | 11 | `StoredLock.owner`, `LockItem.stored`, ... |
-| Modeling choices | 2 | `ownerToFinN`, `primaryKey` |
+| Modeling choices | 1 | `ownerToFinN` |
 
 Additionally, the refinement pipeline trusts:
 - Z3's discharge of the Verus verification conditions (Tier 1 per our plan; Tier 2 provides for discharging stubborn VCs in Lean, not exercised).

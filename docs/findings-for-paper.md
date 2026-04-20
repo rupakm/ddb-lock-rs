@@ -190,8 +190,11 @@ proof obligation made the gap visible.
 
 ## Honest scope disclaimers for the paper
 
-- **Single `LockKey`**. Verification targets one key at a time. Multi-key lift
-  is a strict generalization but not done. See `docs/bridge-plan.md` §12 D3.
+- **Multi-key refinement landed** (2026-04-19). The top theorem is
+  now `∀ k : LockKey, ddb_lock_rs_writes_serialized_at k`; each `k`
+  gets its own Leslie state image, and operations on keys other
+  than `k` stutter via the contract frame clauses. The
+  `primaryKey : LockKey` axiom is deleted.
 - **`DynamoDbStorage` axiomatized, not proven**. Trust edge is the DynamoDB
   conditional-write API docs (single audit point at
   `ddb-lock-core-verify/src/dynamodb_impl.rs`).
@@ -210,10 +213,12 @@ proof obligation made the gap visible.
   concrete imports from `lean-bridge/generated/`. See
   `docs/axiom-inventory.md` for a categorized breakdown.
 - **Total axiom count** at the top theorem (`#print axioms
-  ddb_lock_rs_writes_serialized`): **24** (down from 25 after the
-  E1 + Fix 2 landing; down from 26 at Phase 3; down from 26 + jointly
-  inconsistent pair at Phase 3). The E1 fix + Fix 2 eliminated the
-  residual `heartbeat_bridge_inv_residual` axiom wholesale;
+  ddb_lock_rs_writes_serialized_at`): **23** (down from 24 after the
+  multi-key lift; down from 25 at E1 + Fix 2; down from 26 at
+  Phase 3 D; down from 26 + jointly inconsistent pair at Phase 3).
+  The multi-key lift eliminated the `primaryKey : LockKey` axiom.
+  The E1 fix + Fix 2 eliminated the residual
+  `heartbeat_bridge_inv_residual` axiom wholesale;
   Phase 3 D earlier eliminated `rvn_fresh_matches_nextToken` and
   three type-conversion axioms (`rvnToNat`, `rvnToNat_injective`,
   `ownerToFin`) while adding one field projection

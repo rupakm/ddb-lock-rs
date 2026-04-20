@@ -667,6 +667,56 @@ Three variants were evaluated:
   `SoundnessCheck.lean` still fails to compile — now a proof-carrying
   regression test locking down the consistency of the updated set.
 
+#### D3.4. Multi-key lift — `primaryKey` axiom eliminated [2026-04-19, same day]
+
+- **Scope landed**: generalise the refinement from a single
+  distinguished `primaryKey : LockKey` to a per-key quantified
+  form. The top theorem becomes `∀ k : LockKey,
+  ddb_lock_rs_writes_serialized_at k`. For each `k`, operations
+  on `k` drive a Leslie sub-trace; operations on `k' ≠ k`
+  stutter via the existing contract frame clauses on `.items`
+  plus a new per-key frame clause on the counter.
+- **Rust / Verus changes**:
+  * `VerifiedLockStorage::ghost_next_lease_token() -> nat`
+    becomes `ghost_next_lease_token_at(k: LockKey) -> nat`.
+    `put_if_absent` / takeover `update_if` bumps the counter
+    at the target key and carries a `forall |k| k != target ==>
+    counter_after(k) == counter_before(k)` frame; heartbeat
+    `update_if` / `delete_if` / error paths preserve all
+    counters. `VerifiedMemStorage` stores a `Ghost<Map<LockKey,
+    nat>>` rather than a single `Ghost<nat>`.
+  * `cargo verus verify -p ddb-lock-core-verify`: **18
+    verified, 0 errors**. `cargo build` + `cargo test
+    --workspace`: clean.
+- **Lean-side changes**:
+  * `RustState.nextLeaseToken : Nat` becomes
+    `RustState.nextLeaseTokenAt : LockKey → Nat`. All three
+    contract axioms rewired for per-key counter bump/preserve.
+  * `axiom primaryKey : LockKey` **DELETED**.
+    `rustHolder` is renamed to `rustHolderAtKey (k : LockKey)`.
+    `SimRelV2` gains a `k : LockKey` parameter.
+    `nextToken_counter` becomes
+    `r.nextLeaseTokenAt k = m.nextToken`.
+  * `acquire_refines`, `heartbeat_refines`, `release_refines`
+    take a `k : LockKey` parameter. Each dispatches internally on
+    `target.key = k` (focus — fire sub-trace) vs `≠` (stutter via
+    frame clause). `RustStep.{acquire,heartbeat,release}` drop
+    their `hKeyPrim` parameter.
+  * `ddb_lock_rs_writes_serialized` renamed to
+    `ddb_lock_rs_writes_serialized_at` with an explicit
+    `k : LockKey` parameter. `SoundnessCheck.lean` updated to
+    the new signature; still fails to compile (regression test).
+- **Axiom budget after D3.4**:
+  * **24 → 23 axioms** at `#print axioms`.
+  * `primaryKey : LockKey` no longer in the list.
+  * Everything else unchanged.
+- **Pattern**: mirrors
+  `Leslie.Gadgets.ProductSpec.product_refines_component` (Leslie's
+  `Spec`-form theorem for pointwise product spec refinement) but
+  specialised to our `Star RustStep` framework. The `ProductSpec`
+  form isn't formally invoked; the direct generalisation at our
+  scale is cleaner (no `Star → Spec` round trip required).
+
 ### E. Above the cut (intentionally deferred — not required for the refinement proof)
 
 These are NOT gaps to close for the bridge proof per §1. Listed so nothing is forgotten:

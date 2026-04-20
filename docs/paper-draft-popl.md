@@ -323,15 +323,15 @@ One per protocol function. Obligations are stated as Lean theorems over the Veru
 
 ```lean
 theorem acquire_refines
-    (hn : n ≥ 1) (rPre rPost : RustState) (owner : OwnerName) (now : Instant)
+    (hn : n ≥ 1) (k : LockKey)
+    (rPre rPost : RustState) (owner : OwnerName) (now : Instant)
     (opts : AcquireOptions) (result : AcquireResult)
     (mPre : MsgLeaseState n)
-    (hSim : SimRelV2 hn rPre mPre)
-    (hKeyPrim : opts.key = primaryKey)
+    (hSim : SimRelV2 hn k rPre mPre)
     (hContract : /* acquire_nonblock's ensures body */) :
     ∃ (mPost : MsgLeaseState n),
       Star (msgLeaseSpec n).toSpec.next mPre mPost
-      ∧ SimRelV2 hn rPost mPost
+      ∧ SimRelV2 hn k rPost mPost
 ```
 
 Each obligation is proved by:
@@ -540,14 +540,14 @@ This is the classic "proofs find bugs by forcing you to write down the invariant
 
 ### 10.1 Trusted computing base
 
-The top theorem `ddb_lock_rs_writes_serialized` depends on 24 axioms:
+The top theorem `ddb_lock_rs_writes_serialized_at` (instantiated per `k : LockKey`) depends on 23 axioms:
 
 | Category | Count | Notes |
 |---|---|---|
 | Lean kernel | 3 | `propext`, `Classical.choice`, `Quot.sound` |
 | Opaque Rust types | 8 | `LockKey`, `StoredLock`, `LockItem`, `Rvn`, `OwnerName`, `Instant`, `AcquireOptions`, `ReleaseOptions` |
 | Field projections | 11 | `StoredLock.{key, owner, rvn, isReleased, leaseToken}`, `LockItem.{stored, acquiredAt, isExpiredSpec}`, `AcquireOptions.key`, `ReleaseOptions.{bestEffort, deleteOnRelease}` |
-| Modeling choices | 2 | `ownerToFinN` (owner → principal), `primaryKey` (single-key scope) |
+| Modeling choices | 1 | `ownerToFinN` (owner → principal) |
 
 Additionally, outside the top theorem's direct dependency graph but within the refinement pipeline: 3 protocol-contract axioms (`acquire_contract`, `heartbeat_contract`, `release_contract`), restating Verus/Z3-discharged ensures; and 1 DynamoDB `external_body` axiomatization. These are bounded trust edges to Z3 and to AWS respectively, and are discussed in §11.
 
@@ -585,9 +585,9 @@ E1 is the flagship finding: a real bug in production-shaped code, discovered by 
 
 ## 11. Limitations
 
-**Single `LockKey`**. Our refinement is scoped to one distinguished key (`primaryKey`). Real deployments use many keys. The refinement is compositional across keys (the trait's frame clause guarantees non-interference), but we have not formalised the composition. Adding it is mechanical.
-
 **The threaded client layer is above the cut**. `ddb-lock-client` — the user-facing threaded API — is not verified. Per-call protocol correctness is what transfers through the refinement; the threaded scheduler's correctness is a separate proof obligation that we believe can be discharged in Verus with tokenised state machines but have not attempted.
+
+*(Note: multi-key refinement has been formalised; the earlier single-key limitation is no longer a scope caveat. The top theorem is `∀ k : LockKey, ddb_lock_rs_writes_serialized_at k`, with per-key Leslie states and non-target-key stutter discharged uniformly by the contracts' frame clauses.)*
 
 **Per-call atomicity is axiomatized**. `LockStorage::update_if`'s ensures describes an atomic pre-to-post transition. Real atomicity comes from DynamoDB's `ConditionExpression` for the AWS backend and `Arc<Mutex<HashMap>>` for the in-memory backend. We trust these primitives; a proof of their atomicity from a lower-level concurrency model is out of scope.
 
