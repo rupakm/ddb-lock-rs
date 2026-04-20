@@ -25,3 +25,22 @@ package «ddbLockBridge» where
 @[default_target]
 lean_lib «DdbLockBridge» where
   -- Library modules live under `DdbLockBridge/`.
+
+/-- Verus-emitted Lean bridge infrastructure. The `generated/` directory
+contains `GeneratedBridge.lean` (opaque `VerusTy`, `verusField`, etc. —
+the shape translation primitives used by `DdbLockBridge.VerusTranslation`)
+plus the raw per-function contract stubs `GeneratedStandalone.lean` /
+`GeneratedVCs.lean`. Only `GeneratedBridge` is compiled here; the
+standalone/VCs files use typeclass features (Inhabited on `VerusTy`,
+Decidable equality, Set/Ghost wrapping) that haven't been taught to the
+emit-lean backend yet — see `docs/retrospective-scaling.md` §1.
+
+For §12 D3.5 (Flavor A — eliminate hand-transcribed Lean contract axioms),
+we import `GeneratedBridge` into `DdbLockBridge.VerusTranslation` and
+restate the three protocol theorems (`acquire_nonblock` / `heartbeat` /
+`release`) in that file as per-conjunct generated-side axioms. Those
+axioms are the translation-layer trust edges that the domain-typed
+contract theorems in `VerusContracts.lean` derive from. -/
+lean_lib «VerusGenerated» where
+  srcDir := "generated"
+  roots := #[`GeneratedBridge]
