@@ -325,4 +325,56 @@ axiom generated_release_ensures
     (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
 
 end VerusTranslation
+
+/-! ## Domain-typed contract theorems
+
+Re-opens `namespace DdbLockBridge.VerusContracts` to install the three
+per-protocol **theorems** whose declarations used to be `axiom`s. Each
+theorem is a 1-line derivation from the matching
+`VerusTranslation.generated_*_ensures` axiom. Consumers import the
+same qualified name (`DdbLockBridge.VerusContracts.release_contract`,
+etc.) as before; they see theorems now rather than axioms, and
+`#print axioms` on any downstream declaration will no longer surface
+the hand-axioms as trust edges (it will surface
+`generated_*_ensures` plus the translation projection axioms, which
+are individually smaller and auditable point-wise).
+-/
+
+namespace VerusContracts
+
+/-- `release_contract` — proved from
+    `VerusTranslation.generated_release_ensures`. See
+    `VerusTranslation.lean` for the generated-side axiom that is the
+    trust edge to the Verus→Lean bridge, and
+    `crates/ddb-lock-core-verify/src/protocol/release.rs:36-101` for
+    the Rust-verified source.
+
+    Body: identical to the former `axiom release_contract` (Flavor A
+    is a trust-edge reshape, not a semantic change). -/
+theorem release_contract
+    (pre post : RustState)
+    (lock : LockItem)
+    (opts : ReleaseOptions)
+    (r : ReleaseResult) :
+    (match r with
+      | .err => post.items = pre.items
+      | .ok false =>
+          opts.bestEffort = true ∧ post.items = pre.items
+      | .ok true =>
+          (∃ sl, pre.items (lock.stored).key = some sl ∧
+                 sl.owner = (lock.stored).owner ∧
+                 sl.rvn = (lock.stored).rvn) ∧
+          (if opts.deleteOnRelease = true then
+            ¬ post.items.dom (lock.stored).key
+          else
+            post.items.dom (lock.stored).key ∧
+            (∃ sl, post.items (lock.stored).key = some sl ∧
+                   sl.isReleased = true ∧
+                   sl.owner = (lock.stored).owner ∧
+                   sl.rvn = (lock.stored).rvn))) ∧
+    (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k) ∧
+    (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k) :=
+  DdbLockBridge.VerusTranslation.generated_release_ensures pre post lock opts r
+
+end VerusContracts
 end DdbLockBridge

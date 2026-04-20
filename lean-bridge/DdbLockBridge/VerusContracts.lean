@@ -363,55 +363,25 @@ axiom ReleaseOptions : Type
 axiom ReleaseOptions.deleteOnRelease : ReleaseOptions → Bool
 axiom ReleaseOptions.bestEffort : ReleaseOptions → Bool
 
-axiom release_contract
-    (pre post : RustState)
-    (lock : LockItem)
-    (opts : ReleaseOptions)
-    (r : ReleaseResult) :
-    -- Source: release.rs:41-70 (point-specific ensures) plus the
-    -- *frame clause* that falls out of `delete_if` / `update_if`
-    -- (storage.rs:190-193 for update_if, 210-213 for delete_if): keys
-    -- other than `lock.stored.key` are preserved verbatim. This is
-    -- implicit in the Rust `release` body (no other keys are touched)
-    -- and explicit in the trait ensures; we restate it here as a
-    -- top-level conjunct so the refinement proof does not need to
-    -- re-unfold the Verus trait semantics.
-    (match r with
-      | .err => post.items = pre.items
-      | .ok false =>
-          -- best-effort soft-failure: storage unchanged.
-          opts.bestEffort = true ∧ post.items = pre.items
-      | .ok true =>
-          -- Pre-state CAS witness: `release` succeeds only through a
-          -- `delete_if` or `update_if` whose `Ok` ensures include:
-          -- `pre.items.dom(lock.stored.key) ∧
-          --  pre.items[lock.stored.key].rvn = lock.stored.rvn ∧
-          --  pre.items[lock.stored.key].owner = lock.stored.owner`
-          -- (storage.rs:185-189 for update_if, 206-209 for delete_if).
-          -- This is not an explicit release.rs ensures clause but is a
-          -- load-bearing consequence of the trait CAS semantics; we
-          -- restate it here so the refinement proof does not need to
-          -- re-derive it. Note: `isReleased` is NOT checked by the CAS,
-          -- so the pre-state entry may already be soft-released.
-          (∃ sl, pre.items (lock.stored).key = some sl ∧
-                 sl.owner = (lock.stored).owner ∧
-                 sl.rvn = (lock.stored).rvn) ∧
-          (if opts.deleteOnRelease = true then
-            -- V5 hard-delete: key removed.
-            ¬ post.items.dom (lock.stored).key
-          else
-            -- V5 soft-release: row marked `is_released=true`, owner+rvn preserved.
-            post.items.dom (lock.stored).key ∧
-            (∃ sl, post.items (lock.stored).key = some sl ∧
-                   sl.isReleased = true ∧
-                   sl.owner = (lock.stored).owner ∧
-                   sl.rvn = (lock.stored).rvn))) ∧
-    -- Frame clause: non-target keys unchanged.
-    (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k) ∧
-    -- Per-key ghost counter preservation (Phase 3 D + multi-key lift):
-    -- release never bumps the lease-token counter at any key (delete_if
-    -- and soft-release update_if both preserve it per the trait ensures).
-    (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
+/-! ### `release_contract`
+
+Post-Flavor A (§12 D3.5): this was formerly a monolithic hand-`axiom`.
+It is now a **theorem** defined in `DdbLockBridge.VerusTranslation`
+as a direct consequence of the generated-side axiom
+`generated_release_ensures`. The declaration is re-exported there
+via the shared namespace `DdbLockBridge.VerusContracts`; consumers
+unaware of the refactor see the same qualified name
+`DdbLockBridge.VerusContracts.release_contract`.
+
+See `VerusTranslation.lean` for the actual theorem body and its
+trust-edge mapping into `lean-bridge/generated/GeneratedStandalone.lean`
+(`theorem release := by sorry` at line 124).
+
+Source mapping (unchanged from the pre-Flavor-A axiom):
+`crates/ddb-lock-core-verify/src/protocol/release.rs:36-101` (ensures
+41-70) + the frame clause falling out of `delete_if` / `update_if`
+(storage.rs:190-193 / 210-213).
+-/
 
 /-! ## Conversion axioms
 
