@@ -43,4 +43,4 @@ axioms are the translation-layer trust edges that the domain-typed
 contract theorems in `VerusContracts.lean` derive from. -/
 lean_lib «VerusGenerated» where
   srcDir := "generated"
-  roots := #[`GeneratedBridge]
+  roots := #[`GeneratedBridge, `GeneratedStandalone]

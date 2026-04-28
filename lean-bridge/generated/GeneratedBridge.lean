@@ -34,6 +34,12 @@ axiom verusOpaqueCall3 {α β1 β2 β3 : Type} : String → β1 → β2 → β3 
 axiom verusIsVariant {α : Type} : String → String → α → Bool
 axiom verusField {α β : Type} : String → String → String → α → β
 
+-- Typeclass instances for opaque VerusTy carriers.
+noncomputable instance verusTyInhabited (s : String) : Inhabited (VerusTy s) := ⟨verusCtor0 "" ""⟩
+open Classical in
+noncomputable instance verusTyDecidableEq (s : String) : DecidableEq (VerusTy s) :=
+  fun a b => propDecidable (a = b)
+
 -- Option operations.
 def verusOptionGet {α : Type} [Inhabited α] (o : Option α) : α := o.getD default
 
