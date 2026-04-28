@@ -5,7 +5,7 @@
 > Companion to `bridge-plan.md` (which is design / target architecture);
 > this file is current state and outstanding work.
 
-**Last updated:** 2026-04-28 (post verus-side commit `90ed5fd3`; both sides of the F1–F4 work now landed)
+**Last updated:** 2026-04-28 (post verus-side commit `90ed5fd3`; Track B discovered already committed on a feature branch — see § Outstanding work)
 
 ---
 
@@ -103,11 +103,20 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
   proven end-to-end.
 - ✅ Multi-key lift landed: `∀ k : LockKey, …`; the
   `primaryKey : LockKey` axiom is deleted.
-- ⏳ **Track B (Leslie/Examples/MsgLeaseLock.lean)** — heartbeat-aware
-  abstract spec extension is in progress, **not building** as of
-  resume-state. 10 compile errors; B1–B5 done, B6 (3 stutter cases) plus
-  seven point fixes pending. Required so the abstract side actually has
-  the heartbeat actions to which Layer 4's `heartbeat_contract` refines.
+- ✅ **Track B (Leslie/Examples/MsgLeaseLock.lean)** — heartbeat-aware
+  abstract spec extension committed `e72b329` on `feat/paxos-message-
+  passing` (2026-04-17), 0 sorries, 2554 lines. Adds `sendHeartbeatReq` /
+  `processHeartbeat` / `recvHeartbeatResp` actions, extends `MsgNetInv`
+  with five heartbeat clauses, reproves preservation. Followup
+  `6f2d997 docs(MsgLeaseLock): document non-local gates + async-fix
+  plan` records the three non-local gates for the async-mode revisit.
+- 🟡 **Branch-alignment deferred**: main leslie worktree is on
+  `randomized-leslie` (unrelated work), so ddb-lock-rs's
+  `require leslie from ".." / ".." / "leslie"` doesn't see
+  `MsgLeaseLock` right now. End-to-end `lake build` of
+  `lean-bridge/DdbLockBridge` is currently broken at the import edge
+  even though both sides are individually correct. Resolution options:
+  switch main leslie, add a worktree, or merge. Tracked below.
 - 🔍 Async revisit (per memory `async_leaselock_todo.md`): three
   non-local gates in `MsgLeaseLock` need Strategy B+C (realistic async
   model) — deferred until the bridge lands.
@@ -151,18 +160,27 @@ Detailed write-ups in `findings-for-paper.md`.
    `DefaultCorrPolicy`).
 3. 🔄 **Write end-to-end proof status report** — this document; update as
    subsequent steps land.
-4. ⏳ **Resume Track B (`Leslie/Examples/MsgLeaseLock.lean`)** — fix 10
-   compile errors (3 missing sim_step heartbeat cases at line 323; point
-   fixes at 1243, 1435/1442, 2007, 2134/2140, 2227, 2239) so heartbeat
-   actions land and Layer 5 refinement target exists.
-5. ⏳ **Discharge `GeneratedStandalone.lean` sorries** (stretch goal 7
-   proper) — mostly mechanical now that the file compiles.
+4. ✅ **Track B (Leslie heartbeat extension)** — committed `e72b329`
+   on `feat/paxos-message-passing` (2026-04-17, prior to this session).
+   0 sorries.
+5. 🔄 **Discharge `GeneratedStandalone.lean` sorries** (stretch goal 7
+   proper) — mostly mechanical now that the file compiles. Independent
+   of leslie branch state (`VerusGenerated` lib doesn't import
+   `MsgLeaseLock`).
 6. ⏳ **Rewire `VerusContracts.lean`** to derive Layer-4 conjuncts from
    the now-proven Layer-3 `GeneratedStandalone` theorems instead of
    per-conjunct generated-side axioms. Closes T2 to the maximum extent
-   possible without changing the Verus emitter contract.
-7. ⏳ **Fill `SimRel.lean` / `Refinement.lean`** against the extended
-   `MsgLeaseLock` (post-Track B). May also include async-mode revisit.
+   possible without changing the Verus emitter contract. Independent of
+   leslie branch state until linked into `Refinement.lean`.
+7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
+   leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
+   on that branch and re-point `lean-bridge/lakefile.lean`'s
+   `require leslie` path at the worktree, or (c) merge
+   `feat/paxos-message-passing` into the branch where ddb-lock-rs
+   should consume it. Required before step 8.
+8. ⏳ **Fill `SimRel.lean` / `Refinement.lean`** against the extended
+   `MsgLeaseLock`. May also include async-mode revisit per
+   `async_leaselock_todo.md` and the `6f2d997` doc commit.
 
 ---
 
