@@ -5,7 +5,7 @@
 > Companion to `bridge-plan.md` (which is design / target architecture);
 > this file is current state and outstanding work.
 
-**Last updated:** 2026-04-28 (post verus-side commit `90ed5fd3`; Track B discovered already committed on a feature branch — see § Outstanding work)
+**Last updated:** 2026-04-28 (post F5 emit-lean upgrade — Approach B subtype-axioms; T2 trust edge formalised; `GeneratedStandalone.lean` builds clean with zero sorries)
 
 ---
 
@@ -64,21 +64,24 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
 ### Layer 3 — Generated Lean (`lean-bridge/generated/`)
 - ✅ `GeneratedBridge.lean` — opaque `VerusTy`, prelude helpers, machine-
   local datatype lowerings.
-- ✅ Four emit-lean generator blockers closed (verus commit `90ed5fd3`,
-  ddb-lock-rs regenerated artifacts in commit `7b69b05`):
+- ✅ Five emit-lean generator upgrades landed:
   - **F1** noncomputable `Inhabited (VerusTy s)` + classical
     `DecidableEq (VerusTy s)` instances.
   - **F2** `Ghost<T>` / `Tracked<T>` unwrap to inner `T`.
   - **F3** qualified-name sanitisation in `write_standalone_functions_lean`.
   - **F4** type-substitution propagation through `try_inline_spec_fn`
     (callee `typ_params` × call-site `typs` → `subst_exp` over body).
-- ✅ `GeneratedStandalone.lean` now compiles end-to-end under
-  `lake build` — only the expected `declaration uses 'sorry'` warnings.
+  - **F5** Approach B: per Verus exec/proof function, emit an
+    `axiom <fn>_call (args) (h_req…) : { r : RetTy // <postcondition> }`
+    plus a discharged `theorem <fn> := by rw [h_call]; exact (…).property`.
+    Replaces the prior `theorem … := by sorry` shape, which
+    universally-quantified `r` over the return type and was logically
+    *false* for arbitrary `r`. See § "T2 trust edge — formalisation."
+- ✅ `GeneratedStandalone.lean` builds cleanly with **zero sorries**
+  (validated in isolation since the in-tree `lake build` is blocked by
+  the leslie alignment issue; see step 7).
 - ✅ `GeneratedVCs.lean` compiles cleanly (qualified naming by
   construction).
-- ⏳ The `:= by sorry` stubs in `GeneratedStandalone.lean` are **not yet
-  discharged**. This is stretch goal 7; now unblocked. Most should fall
-  to `simp` / `rfl` / `decide` over the prelude helpers.
 
 ### Layer 4 — Domain-typed contracts (`DdbLockBridge.VerusContracts`)
 - ✅ §12 D3.5 Flavor A landed for `acquire_contract`, `heartbeat_contract`,
@@ -128,12 +131,109 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
 | ID | Edge | Mitigation | Status |
 |----|------|------------|--------|
 | **T1** | Rust impl ↔ Verus mirror crate | Structural similarity, code review; long-term: run Verus directly on the Rust source | Informal, intentional |
-| **T2** | Verus VCs ↔ generated Lean | Shrinks as Layer 4 derives from Layer 3 theorems instead of asserting hand-transcribed axioms; F1–F4 closed the *generator-side* blockers | Mitigation underway; Layer 3 sorry-discharge is the last step |
+| **T2** | Verus VCs ↔ generated Lean | Formalised as the per-function `<fn>_call` axioms in `GeneratedStandalone.lean` (§ "T2 trust edge — formalisation") | Closed structurally (F5); content trust remains |
 | **T3** | `DynamoDbStorage` adapter | Axiomatised against DynamoDB's conditional-write API docs; single audit point at `ddb-lock-core-verify/src/dynamodb_impl.rs` | Documented in paper; not closable without an AWS spec |
 
 Total axioms at top theorem: **23** (per `axiom-inventory.md`,
 2026-04-19 multi-key lift). Zero refinement-layer bridge axioms; the
-remaining ~21 are structural opaque-type axioms.
+remaining ~21 are structural opaque-type axioms. The T2 axioms (one
+per Verus exec/proof function, ~29 today) live in
+`lean-bridge/generated/GeneratedStandalone.lean` and are *not* counted
+toward the top-theorem total until Layer 4 imports them transitively;
+once Layer 4's per-conjunct axioms are rewired to derive from these
+(step 6), the inventory will need a refresh.
+
+---
+
+## T2 trust edge — formalisation
+
+**Trust edge name.** `T2 = T(Verus VCs ↔ generated Lean)` — the
+correspondence between what `cargo verus verify` accepted and what is
+asserted in Lean.
+
+**Where it lives.** `lean-bridge/generated/GeneratedStandalone.lean`,
+namespace `VerusStandalone`. One Lean `axiom` per Verus exec or proof
+function, named `<fn>_call`. Today: 29 axioms (one per verified
+function with a non-trivial `ensures`).
+
+**Shape.** For a Verus function
+
+```rust
+fn fn_name(<args>) -> (r: RetTy)
+    requires Q1, Q2, ...
+    ensures  P
+```
+
+emit-lean writes:
+
+```lean
+/-- Trust edge: this axiom asserts that, given inputs satisfying the
+    `requires` clauses (the `h_req_*` hypotheses), there exists a
+    return value `r` satisfying the Verus-verified postcondition.
+    The axiom is sound iff `cargo verus verify` accepted the function. -/
+axiom fn_name_call (<args>) (h_req_0 : Q1) (h_req_1 : Q2) … :
+    { r : RetTy // P }
+
+/-- Postcondition holds of the call's result. -/
+theorem fn_name (<args>) (r : RetTy) (h_req_0 : Q1) (h_req_1 : Q2) …
+    (h_call : r = (fn_name_call <args> h_req_0 h_req_1 …).val) :
+    P := by
+  rw [h_call]; exact (fn_name_call <args> h_req_0 h_req_1 …).property
+```
+
+For functions whose `ensures` does not bind a return value (proof
+functions, exec functions with `()` return), the subtype is
+`{ _u : Unit // P }` and the theorem projects `.property` directly.
+
+**What is trusted.** The axiom asserts: *given that inputs satisfy the
+`requires` clauses, there exists a value of type `RetTy` satisfying the
+Verus-verified postcondition `P`.* This is exactly what
+`cargo verus verify` certifies for the Rust function. The axiom is
+sound iff the corresponding Verus function verifies; if Verus rejects
+the function (or never analysed it), the axiom is unjustified.
+
+**What is *not* trusted.** Bound-variable mechanics. Earlier emit-lean
+output had the shape
+
+```lean
+theorem fn_name (<args>) (r : RetTy) : P := by sorry
+```
+
+which Lean reads as ∀ r, P — universally false for most realistic `P`
+(a counter-example: `theorem (a b : Bool) (r : Bool) : r = decide (a = b)`
+fails at `a = true, b = false, r = true`). Approach B fixes this: `r` is
+no longer arbitrary; the theorem only asserts `P` on the value tied to
+`fn_name_call`'s subtype projection.
+
+**Soundness audit point.** A reader auditing the trust budget should
+read each `axiom <fn>_call` declaration, locate the corresponding Verus
+function (paths are preserved in the doc-comment header `/-- Verus-
+verified call: <fun_path> -/`), and confirm the function appears in
+`cargo verus verify -p ddb-lock-core-verify`'s "verified" output. If
+any function is missing from the verified set, the corresponding axiom
+is unjustified.
+
+**How Layer 4 consumes T2.** Domain-typed contracts in
+`DdbLockBridge.VerusContracts.lean` instantiate the `<fn>` theorems by
+supplying `h_call` — i.e., they construct concrete witnesses via the
+`_call` axiom and use the `_post` theorem to extract the postcondition.
+The axiom is invoked exactly once per logical use; the theorem is
+mechanically discharged. After the rewire (step 6), Layer 4 will not
+introduce any *additional* trust beyond T2.
+
+**Residual edges below T2.** The `<fn>_call` axiom assumes Verus's
+verifier is sound. That is **T1's** territory (Verus ↔ Z3, plus
+Verus's own VIR/AIR pipeline). Outside the scope of this proof.
+
+**Verification.** `#print axioms VerusStandalone.<fn>` for any of the
+29 theorems shows precisely:
+
+```
+[propext, VerusBridge.verusOpaqueCall…, VerusStandalone.<fn>_call]
+```
+
+The first two are Lean-standard / generator-prelude. The third is the
+named trust edge for that specific Verus function.
 
 ---
 
@@ -163,15 +263,20 @@ Detailed write-ups in `findings-for-paper.md`.
 4. ✅ **Track B (Leslie heartbeat extension)** — committed `e72b329`
    on `feat/paxos-message-passing` (2026-04-17, prior to this session).
    0 sorries.
-5. 🔄 **Discharge `GeneratedStandalone.lean` sorries** (stretch goal 7
-   proper) — mostly mechanical now that the file compiles. Independent
-   of leslie branch state (`VerusGenerated` lib doesn't import
-   `MsgLeaseLock`).
-6. ⏳ **Rewire `VerusContracts.lean`** to derive Layer-4 conjuncts from
-   the now-proven Layer-3 `GeneratedStandalone` theorems instead of
-   per-conjunct generated-side axioms. Closes T2 to the maximum extent
-   possible without changing the Verus emitter contract. Independent of
-   leslie branch state until linked into `Refinement.lean`.
+5. ✅ **Discharge `GeneratedStandalone.lean` sorries** — closed via F5
+   (Approach B). The "discharge" was not mechanical-by-tactic as
+   originally framed; the original `:= by sorry` shape was
+   universally-quantified over `r` and *unprovable*. F5 reformulates the
+   trust edge: per Verus function, an `axiom <fn>_call (...) : { r // P r }`
+   plus a discharged `theorem <fn> := by rw [h_call]; exact (...).property`.
+   Validated in isolation (in-tree `lake build` blocked by leslie
+   alignment). See § "T2 trust edge — formalisation."
+6. ⏳ **Rewire `VerusContracts.lean`** to derive Layer-4 conjuncts via
+   the F5 `<fn>_call` axioms and `<fn>` theorems, replacing per-conjunct
+   hand-transcribed axioms. Each Layer-4 derivation now requires
+   supplying an `h_call` witness (constructible from `(<fn>_call …).val`)
+   so the postcondition can be extracted. Independent of leslie branch
+   state until linked into `Refinement.lean`.
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s
