@@ -5,7 +5,7 @@
 > Companion to `bridge-plan.md` (which is design / target architecture);
 > this file is current state and outstanding work.
 
-**Last updated:** 2026-04-28 (post F5 emit-lean upgrade — Approach B subtype-axioms; T2 trust edge formalised; `GeneratedStandalone.lean` builds clean with zero sorries)
+**Last updated:** 2026-04-28 (post F6 emit-lean upgrade — old/new tracking for `&mut` parameters; F5+F6 together close the structural T2 trust-edge gap with semantic faithfulness)
 
 ---
 
@@ -64,7 +64,7 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
 ### Layer 3 — Generated Lean (`lean-bridge/generated/`)
 - ✅ `GeneratedBridge.lean` — opaque `VerusTy`, prelude helpers, machine-
   local datatype lowerings.
-- ✅ Five emit-lean generator upgrades landed:
+- ✅ Six emit-lean generator upgrades landed:
   - **F1** noncomputable `Inhabited (VerusTy s)` + classical
     `DecidableEq (VerusTy s)` instances.
   - **F2** `Ghost<T>` / `Tracked<T>` unwrap to inner `T`.
@@ -73,10 +73,24 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
     (callee `typ_params` × call-site `typs` → `subst_exp` over body).
   - **F5** Approach B: per Verus exec/proof function, emit an
     `axiom <fn>_call (args) (h_req…) : { r : RetTy // <postcondition> }`
-    plus a discharged `theorem <fn> := by rw [h_call]; exact (…).property`.
-    Replaces the prior `theorem … := by sorry` shape, which
-    universally-quantified `r` over the return type and was logically
-    *false* for arbitrary `r`. See § "T2 trust edge — formalisation."
+    plus a discharged `theorem <fn>` projecting `.property` from the
+    subtype. Replaced the prior `theorem … := by sorry` shape, which
+    universally-quantified `r` and was logically false for arbitrary `r`.
+  - **F6** Old/new tracking for `&mut` parameters. The SST lowerer used
+    to collapse `Var(x)` and `VarAt(x, Pre)` to the same Lean variable
+    name, making `old(x) ≠ x` claims vacuous. F6 introduces a
+    per-function rewrite (`vir::sst_util::exp_rename_var_post`) that
+    replaces post-state `Var(x)` references with a fresh `x_post`
+    binder while leaving `VarAt(x, Pre)` alone. The axiom carrier
+    bundles result + post-state for each `&mut` param into a tuple;
+    the Lean syntax is `{ pemit_lean : RetTy × T1_post × … // let
+    ⟨r, x_post, y_post, …⟩ := pemit_lean; <postcondition> }`. See §
+    "T2 trust edge — formalisation."
+- ✅ F5 + F6 together close the structural T2 trust-edge gap with
+  semantic faithfulness: each Verus-verified function contributes one
+  axiom in Lean whose subtype predicate is the literal Verus
+  postcondition, with `old(x)` faithfully translated as the input
+  argument and `x` (post-state) as a tuple component.
 - ✅ `GeneratedStandalone.lean` builds cleanly with **zero sorries**
   (validated in isolation since the in-tree `lake build` is blocked by
   the leslie alignment issue; see step 7).
@@ -159,31 +173,48 @@ function with a non-trivial `ensures`).
 **Shape.** For a Verus function
 
 ```rust
-fn fn_name(<args>) -> (r: RetTy)
+fn fn_name(args, &mut x, &mut y) -> (r: RetTy)
     requires Q1, Q2, ...
-    ensures  P
+    ensures  P  // may reference `old(x)` (pre) and `x` (post)
 ```
 
-emit-lean writes:
+emit-lean writes (post-F6):
 
 ```lean
 /-- Trust edge: this axiom asserts that, given inputs satisfying the
-    `requires` clauses (the `h_req_*` hypotheses), there exists a
-    return value `r` satisfying the Verus-verified postcondition.
-    The axiom is sound iff `cargo verus verify` accepted the function. -/
-axiom fn_name_call (<args>) (h_req_0 : Q1) (h_req_1 : Q2) … :
-    { r : RetTy // P }
+    `requires` clauses (the `h_req_*` hypotheses), there exists a tuple
+    of (return value, post-state for each `&mut` parameter) satisfying
+    the Verus-verified postcondition. The axiom is sound iff
+    `cargo verus verify` accepted the function. -/
+axiom fn_name_call (args) (x : T_x) (y : T_y) (h_req_0 : Q1) … :
+    { pemit_lean : RetTy × T_x × T_y //
+      let ⟨r, x_post, y_post⟩ := pemit_lean; P  -- references x (=old/pre), x_post (=post)
+    }
 
-/-- Postcondition holds of the call's result. -/
-theorem fn_name (<args>) (r : RetTy) (h_req_0 : Q1) (h_req_1 : Q2) …
-    (h_call : r = (fn_name_call <args> h_req_0 h_req_1 …).val) :
-    P := by
-  rw [h_call]; exact (fn_name_call <args> h_req_0 h_req_1 …).property
+/-- Postcondition holds of the call's specific result + post-states. -/
+theorem fn_name (args) (x : T_x) (y : T_y) (h_req_0 : Q1) … :
+    -- P with r ↦ (fn_name_call ...).val.1, x_post ↦ .val.2.1, y_post ↦ .val.2.2
+    P :=
+  (fn_name_call args x y h_req_0 …).property
 ```
 
-For functions whose `ensures` does not bind a return value (proof
-functions, exec functions with `()` return), the subtype is
-`{ _u : Unit // P }` and the theorem projects `.property` directly.
+For functions without `&mut` params and a return value, the carrier
+collapses to the F5 form `{ r : RetTy // P r }` (no tuple). For
+functions without return value or `&mut` params (e.g., proof
+functions), the carrier is `{ _u : Unit // P }`.
+
+**Pre/post distinction.** Inside the postcondition, references to a
+`&mut` parameter `x` are translated as:
+
+* `old(x)` (Verus) → `x` (Lean — the input arg name)
+* `x` (Verus, post-state) → `x_post` (Lean — the destructured tuple
+  component)
+
+This is the F6 fix. Pre-F6, both lowered to the same `x`, producing
+trivially-True or trivially-False ensures clauses. Post-F6, statements
+like `!old(gen).used.contains(rvn) && gen.used.contains(rvn)`
+faithfully translate to
+`¬gen.used.contains(rvn) ∧ gen_post.used.contains(rvn)`.
 
 **What is trusted.** The axiom asserts: *given that inputs satisfy the
 `requires` clauses, there exists a value of type `RetTy` satisfying the
@@ -192,18 +223,22 @@ Verus-verified postcondition `P`.* This is exactly what
 sound iff the corresponding Verus function verifies; if Verus rejects
 the function (or never analysed it), the axiom is unjustified.
 
-**What is *not* trusted.** Bound-variable mechanics. Earlier emit-lean
-output had the shape
+**What is *not* trusted.**
 
-```lean
-theorem fn_name (<args>) (r : RetTy) : P := by sorry
-```
+* Bound-variable mechanics. Earlier (pre-F5) emit-lean output had the
+  shape `theorem fn_name (<args>) (r : RetTy) : P := by sorry`, which
+  Lean reads as ∀ r, P — universally false for most realistic `P` (a
+  counter-example: `theorem (a b : Bool) (r : Bool) : r = decide (a = b)`
+  fails at `a = true, b = false, r = true`). F5 (Approach B) fixed
+  this: `r` is no longer arbitrary; the theorem only asserts `P` on
+  the value tied to `fn_name_call`'s subtype projection.
 
-which Lean reads as ∀ r, P — universally false for most realistic `P`
-(a counter-example: `theorem (a b : Bool) (r : Bool) : r = decide (a = b)`
-fails at `a = true, b = false, r = true`). Approach B fixes this: `r` is
-no longer arbitrary; the theorem only asserts `P` on the value tied to
-`fn_name_call`'s subtype projection.
+* Pre/post collapse for `&mut` parameters. Pre-F6 emit-lean lowered
+  `old(x)` and `x` (post) to the same Lean variable name, making
+  ensures clauses trivially-True or trivially-False on the Ok branch
+  for functions with `&mut` params. F6 fixed this: post-state
+  references go through a synthesised `x_post` binder; pre-state uses
+  the input arg name.
 
 **Soundness audit point.** A reader auditing the trust budget should
 read each `axiom <fn>_call` declaration, locate the corresponding Verus
