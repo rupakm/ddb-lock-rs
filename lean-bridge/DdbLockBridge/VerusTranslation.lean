@@ -1020,6 +1020,45 @@ theorem acquire_ok_rvn_post_used_via_F5F6
       translateGenUsed_iff, translateRvn_roundtrip]
   exact h_post
 
+/-- Ok-branch items-dom conjunct: the post-call storage map's domain
+    contains `item.stored.key`. Projects from the 1st sub-conjunct
+    of the Ok-branch body (`A1`). Uses
+    `translateStorageItemsS_dom_iff_vk` (added in this section above)
+    to bridge the polymorphic-S aggregate carrier's `dom` with the
+    F5+F6 `verusSetContains (verusMapDom …)` form. -/
+theorem acquire_ok_items_dom_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    (translateStorageItemsS
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.2.1)).dom
+      ((translateLockItem
+          (verusField
+            (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+            (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+            "core!result.Result." "Ok" "0"
+            ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+                storage_v gen_v owner_v now_v opts_v).val.1))).stored).key := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  have h_ok_branch := h_call_post.2.1
+  rw [h_ok] at h_ok_branch
+  simp at h_ok_branch
+  -- A1 is the leftmost (innermost) conjunct: 9× `.1` walks through
+  -- the left-associated chain to arrive at the `verusSetContains
+  -- (verusMapDom ...) ... = true` claim.
+  have h_dom := h_ok_branch.1.1.1.1.1.1.1.1.1
+  rw [translate_LockItem_stored, translate_StoredLock_key,
+      translateStorageItemsS_dom_iff_vk]
+  exact h_dom
+
 end VerusTranslation
 
 /-! ## Domain-typed contract theorems
