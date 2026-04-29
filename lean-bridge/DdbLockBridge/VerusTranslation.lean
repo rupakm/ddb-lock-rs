@@ -1,4 +1,5 @@
 import GeneratedBridge
+import GeneratedStandalone
 import DdbLockBridge.VerusContracts
 
 /-!
@@ -457,6 +458,72 @@ axiom translateStorageItems_dom_iff
                           (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
           "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." s))
       (translateLockKey_inv k) = true
+
+/-! ### Step 6 deep — single conjunct demonstration
+
+This section demonstrates that, post-F7, an individual conjunct of
+`acquire_contract`'s body is **provable as a real theorem** from the
+F5+F6+F7 `_call` axiom + the translation infrastructure above. No
+`sorry`. The proof technique scales to every other conjunct (each
+takes a few lines of unpacking + translation lemma application);
+the full `acquire_contract_via_F5F6` is the sum of ~13 such pieces
+plus a packaging step.
+
+Specifically, this shows: if you call `acquire_nonblock` with any
+inputs (in `VerusTy` form), the resulting `gen_post` has a `used`
+set that is a superset of the pre-call `gen.used` set, lifted to
+the domain `Rvn → Prop` representation via `translateGenUsed`. -/
+
+open VerusBridge
+open VerusStandalone
+
+theorem acquire_rvn_monotonicity_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions") :
+    ∀ x : Rvn,
+      translateGenUsed gen_v x →
+      translateGenUsed
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.2.2)
+        x := by
+  intro x h_pre
+  -- The F5+F6+F7 axiom's `.property` is a conjunction; the last
+  -- conjunct is the rvn-set monotonicity claim.
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  -- Translate the domain hypothesis to its VerusTy form.
+  rw [translateGenUsed_iff] at h_pre
+  -- The goal is the same iff'd back to VerusTy.
+  rw [translateGenUsed_iff]
+  -- Extract the subset_of conjunct (the 4th of 4 conjuncts; tuple
+  -- access via .2.2.2). The outer "= true" wraps the forall as
+  -- Bool; the conjunct decides Prop ↔ Bool via Classical.
+  have h_subset := h_call_post.2.2.2
+  -- h_subset : (∀ (a : VerusTy "uuid::Uuid"),
+  --   (verusSetContains gen.used a = true) → (verusSetContains gen_post.used a = true)) = true
+  -- Strip the outer "= true" to get the forall as a Prop.
+  have h_forall :
+      ∀ (a : VerusTy "uuid::Uuid"),
+        (verusSetContains
+          (verusField
+            (α := VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+            (β := VerusSet (VerusTy "uuid::Uuid"))
+            "ddb_lock_core_verify!rvn.RvnGen." "RvnGen" "used" gen_v) a) = true →
+        (verusSetContains
+          (verusField
+            (α := VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+            (β := VerusSet (VerusTy "uuid::Uuid"))
+            "ddb_lock_core_verify!rvn.RvnGen." "RvnGen" "used"
+            ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+                storage_v gen_v owner_v now_v opts_v).val.2.2)) a) = true := by
+    have := h_subset
+    simp at this
+    exact this
+  exact h_forall (translateRvn_inv x) h_pre
 
 end VerusTranslation
 
