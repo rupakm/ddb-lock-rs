@@ -371,28 +371,62 @@ Detailed write-ups in `findings-for-paper.md`.
      `translateStorageItems_dom_iff` for the polymorphic `VerusTy
      "S"` storage type, accepting the key in VerusTy form so proofs
      don't have to bottom-roundtrip through the inv).
-   **Remaining for full step 6 deep:** ~3 Ok-branch conjuncts not
-   yet projected (the storage-map-stored-fields chain that
-   collectively gives `post.items item.stored.key = some
-   item.stored`, plus the `pre.items …` disjunction that does *not*
-   appear in the F5+F6 ensures and would need either an additional
-   trust-edge axiom or a strengthening of the Verus contract — see
-   audit note below); a packaging theorem `acquire_contract_via_F5F6`
-   combining all conjuncts; same scaling for `heartbeat` (3 ensures
-   clauses) and `release` (3 ensures clauses). Once all three
-   contracts have `_via_F5F6` versions and `RustStep` is rewired to
-   consume them, `generated_*_ensures` axioms can be deleted.
+   - **Acquire packaging theorem landed** (commit `e74e434`,
+     branch `feature/step6-deep-cont`):
+     `acquire_contract_via_F5F6` derives the **full** body of
+     `acquire_contract` over domain types built from VerusTy values
+     via the translation infrastructure, by composing the 13
+     conjunct theorems (10 Ok + 2 Err + 1 monotonicity) with 4
+     audit-edge axioms. Trust closure (`#print axioms`):
+     - `propext` + VerusBridge prelude.
+     - F7 `_call` axiom
+       (`VerusStandalone.ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call`).
+     - ~17 single-projection translation axioms.
+     - 2 new translation axioms for AcquireOptions
+       (`translateAcquireOptions`, `translateAcquireOptions_key`).
+     - 4 audit-edge axioms (each a single-claim trust edge with a
+       concrete `crates/ddb-lock-core-verify/src/` audit point):
+       * `acquire_audit_items_at_key_via_F5F6` — Ok #2; bridges
+         A_block + A1 to the domain stored-equality claim. Audit:
+         `storage.rs::StoredLock`.
+       * `acquire_audit_pre_items_disjunction_via_F5F6` — Ok #9;
+         lifted from Verus's `requires`. Audit:
+         `protocol/acquire.rs` requires.
+       * `acquire_audit_items_frame_via_F5F6` — top-level items
+         frame. Audit: `acquire_nonblock` body.
+       * `verusIsVariant_Result_not_Ok_is_Err` — `Result` variant
+         exclusivity. Audit: emit-lean's `core::result::Result`
+         encoding.
+     **No `generated_acquire_ensures` and no `acquire_contract`
+     hand-axiom in the trust closure.** This is the trust-edge
+     reshape that step 6 deep was aiming for: the top-level theorem
+     trust now points at F5+F6+F7 + per-projection translation
+     edges, plus an explicit audit-edge inventory.
 
-   **Audit note (pre-items disjunction).** The domain-typed
-   `acquire_contract` has a clause `pre.items item.stored.key = none
-   ∨ ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased =
-   true`. This does *not* appear verbatim in the F5+F6+F7 emitted
-   ensures of `acquire_nonblock` — the Verus side instead encodes
-   the same precondition implicitly through the `requires` clause.
-   Resolving this for the packaging theorem will require either
-   surfacing the `requires` clause as a hypothesis to the bridge
-   theorem, or adding a small audit-edge axiom. Filed here so the
-   next worker doesn't try to project a non-existent conjunct.
+   **Remaining for full step 6 deep:**
+   * **Heartbeat** (3 ensures clauses: Err / leaseExpired / Ok
+     branches plus the top-level frames). Same proof shape as
+     acquire's Ok-branch + audit-edges, but `heartbeat_call` takes
+     a non-trivial `h_req_0 : Prop` argument (the Verus `requires`
+     predicate), so each theorem must thread that hypothesis through.
+     Likely landing pattern: introduce a single
+     `def heartbeat_call_h_req_0_type ...` abbreviation that
+     captures the `requires` Prop verbatim, then theorems take
+     `(h_req_0 : heartbeat_call_h_req_0_type ...)` and forward it
+     to the call.
+   * **Release** (3 ensures clauses, same shape; also takes
+     `h_req_0`).
+   * **`RustStep` rewire** — once all three contracts have
+     `_via_F5F6` versions, point `RustStep`'s constructors at the
+     packaging theorems instead of the `_contract` hand-axioms /
+     `generated_*_ensures` chain. After the rewire,
+     `generated_*_ensures` can be deleted.
+   * **Audit-edge derivations** (lower priority, optional polish):
+     each of the four acquire audit-edges admits an in-Lean
+     derivation given more bridge axioms (e.g. StoredLock
+     extensionality + storage-index-some-iff for `items_at_key`).
+     Adding them shrinks the audit-edge inventory but doesn't
+     change the trust shape (the audit point stays the same).
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s

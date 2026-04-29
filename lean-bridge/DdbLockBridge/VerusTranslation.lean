@@ -1059,6 +1059,257 @@ theorem acquire_ok_items_dom_via_F5F6
       translateStorageItemsS_dom_iff_vk]
   exact h_dom
 
+/-! ### Step 6 deep — audit-edge axioms for the packaging theorem
+
+The remaining three conjuncts of `acquire_contract`'s body are
+**not** directly projectable from F5+F6+F7's emitted ensures. Two
+arise from a `requires` clause (which F5+F6+F7's ensures-only
+postcondition does not surface), one is a structural claim about
+storage maps that would require `StoredLock` extensionality plus a
+storage-index-some-iff axiom to derive mechanically. We instead
+expose them as **audit-edge axioms**: each is a single-claim trust
+edge whose audit point is a concrete location in
+`crates/ddb-lock-core-verify/src/`.
+-/
+
+/-- Audit-edge for Ok-branch conjunct 2: the post-call storage map
+    looks up `item.stored.key` to exactly `some item.stored`. Bridges
+    F5+F6's A_block (the seven stored-field equalities) plus A1 (dom
+    membership) to the domain stored-equality claim. Audit point:
+    `crates/ddb-lock-core-verify/src/storage.rs::StoredLock`. -/
+axiom acquire_audit_items_at_key_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    (translateStorageItemsS
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.2.1))
+      ((translateLockItem
+          (verusField
+            (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+            (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+            "core!result.Result." "Ok" "0"
+            ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+                storage_v gen_v owner_v now_v opts_v).val.1))).stored).key =
+      some ((translateLockItem
+          (verusField
+            (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+            (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+            "core!result.Result." "Ok" "0"
+            ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+                storage_v gen_v owner_v now_v opts_v).val.1))).stored)
+
+/-- Audit-edge for Ok-branch conjunct 9: the pre-call storage map at
+    `item.stored.key` either has no entry or has a released entry.
+    Lifted from Verus's `requires` clause for `acquire_nonblock`.
+    Audit point: `crates/ddb-lock-core-verify/src/protocol/acquire.rs`
+    requires block. -/
+axiom acquire_audit_pre_items_disjunction_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    (translateStorageItemsS storage_v)
+        ((translateLockItem
+            (verusField
+              (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+              (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+              "core!result.Result." "Ok" "0"
+              ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+                  storage_v gen_v owner_v now_v opts_v).val.1))).stored).key = none ∨
+    ∃ sl,
+      (translateStorageItemsS storage_v)
+          ((translateLockItem
+              (verusField
+                (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+                (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+                "core!result.Result." "Ok" "0"
+                ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+                    storage_v gen_v owner_v now_v opts_v).val.1))).stored).key =
+        some sl ∧ sl.isReleased = true
+
+/-- Audit-edge for top-level items frame: the post-call storage map
+    coincides with the pre-call one at every key other than
+    `opts.key`. Holds in both Err (trivially, via storage_eq) and
+    Ok (only `opts.key` is mutated) branches. Audit point: same as
+    above (`acquire_nonblock` body — only mutation is
+    `storage.put(opts.key, …)`). -/
+axiom acquire_audit_items_frame_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions") :
+    ∀ k : LockKey,
+      k ≠ translateLockKey
+            (verusField
+              (α := VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+              (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+              "ddb_lock_core_verify!protocol.acquire.AcquireOptions."
+              "AcquireOptions" "key" opts_v) →
+      (translateStorageItemsS
+          ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+              storage_v gen_v owner_v now_v opts_v).val.2.1)) k =
+        (translateStorageItemsS storage_v) k
+
+/-- Audit-edge: `core::result::Result` variant exclusivity. If a
+    `Result` value is not `Ok`, it must be `Err`. Verus's emit-lean
+    backend doesn't currently surface this exclusivity ensure; it's
+    a structural fact about the `Result` type that we trust. Audit
+    point: emit-lean's encoding of `core::result::Result`. -/
+axiom verusIsVariant_Result_not_Ok_is_Err
+    (r : VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+    (h_not_ok : ¬ verusIsVariant "core!result.Result." "Ok" r = true) :
+    verusIsVariant "core!result.Result." "Err" r = true
+
+/-! ### Step 6 deep — `AcquireOptions` translation (for packaging) -/
+
+/-- Translation `VerusTy "...AcquireOptions" → AcquireOptions`. -/
+axiom translateAcquireOptions :
+    VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions" → AcquireOptions
+
+/-- `AcquireOptions.key` commutes with `translateAcquireOptions`. -/
+axiom translateAcquireOptions_key
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions") :
+    (translateAcquireOptions opts_v).key =
+      translateLockKey
+        (verusField
+          (α := VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+          "ddb_lock_core_verify!protocol.acquire.AcquireOptions."
+          "AcquireOptions" "key" opts_v)
+
+/-! ### Step 6 deep — packaging theorem `acquire_contract_via_F5F6`
+
+Combines the 10 conjunct theorems proved earlier in this section, the
+2 Err-branch proofs (`acquire_err_storage_eq_via_F5F6` and
+`acquire_err_counter_frame_via_F5F6`), the rvn-monotonicity proof
+(`acquire_rvn_monotonicity_via_F5F6`), and the 4 audit-edge axioms
+just above (3 acquire-specific + Result variant exclusivity), to
+derive the **full** body of `acquire_contract` over domain types
+built from VerusTy values via the translation axioms.
+
+Trust edge for this packaging theorem (and any downstream that
+consumes it): F5+F6+F7's `acquire_nonblock_call` axiom + the
+single-projection translation axioms + 4 audit-edges. **No**
+`generated_acquire_ensures` and **no** `acquire_contract`
+hand-axiom is in the trust closure of this theorem.
+-/
+
+theorem acquire_contract_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions") :
+    let call_struct :=
+      ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v
+    let r_v := call_struct.val.1
+    let post_storage_v := call_struct.val.2.1
+    let post_gen_v := call_struct.val.2.2
+    let pre : RustState :=
+      { items := translateStorageItemsS storage_v
+        usedRvns := translateGenUsed gen_v
+        currentPrincipal := 0
+        nextLeaseTokenAt := translateNextLeaseTokenS storage_v }
+    let post : RustState :=
+      { items := translateStorageItemsS post_storage_v
+        usedRvns := translateGenUsed post_gen_v
+        currentPrincipal := 0
+        nextLeaseTokenAt := translateNextLeaseTokenS post_storage_v }
+    let owner : OwnerName := translateOwner owner_v
+    let now : Instant := translateInstant now_v
+    let opts : AcquireOptions := translateAcquireOptions opts_v
+    let r : AcquireResult :=
+      if verusIsVariant "core!result.Result." "Ok" r_v = true then
+        AcquireResult.ok (translateLockItem
+          (verusField
+            (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+            (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+            "core!result.Result." "Ok" "0" r_v))
+      else
+        AcquireResult.err
+    (match r with
+      | .err =>
+          post.items = pre.items ∧
+          (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
+      | .ok item =>
+          post.items.dom item.stored.key ∧
+          post.items item.stored.key = some item.stored ∧
+          item.stored.key = opts.key ∧
+          item.stored.owner = owner ∧
+          item.stored.isReleased = false ∧
+          item.acquiredAt = now ∧
+          ¬ pre.usedRvns item.stored.rvn ∧
+          post.usedRvns item.stored.rvn ∧
+          (pre.items item.stored.key = none ∨
+           ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
+          item.stored.leaseToken = pre.nextLeaseTokenAt opts.key ∧
+          post.nextLeaseTokenAt opts.key = pre.nextLeaseTokenAt opts.key + 1 ∧
+          (∀ k, k ≠ opts.key → post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)) ∧
+    (∀ k, k ≠ opts.key → post.items k = pre.items k) ∧
+    (∀ x, pre.usedRvns x → post.usedRvns x) := by
+  by_cases h_ok :
+    verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true
+  · -- Ok branch
+    simp only [h_ok, if_true]
+    refine ⟨?_, ?_, ?_⟩
+    · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · exact acquire_ok_items_dom_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · exact acquire_audit_items_at_key_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · rw [translateAcquireOptions_key]
+        exact acquire_ok_key_eq_opts_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · exact acquire_ok_owner_eq_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · exact acquire_ok_is_released_false_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · exact acquire_ok_acquired_at_now_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · exact acquire_ok_rvn_pre_not_used_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · exact acquire_ok_rvn_post_used_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · exact acquire_audit_pre_items_disjunction_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · rw [translateAcquireOptions_key]
+        exact acquire_ok_lease_token_eq_pre_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · rw [translateAcquireOptions_key]
+        exact acquire_ok_next_token_inc_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok
+      · intro k h_ne
+        rw [translateAcquireOptions_key] at h_ne
+        exact acquire_ok_counter_frame_via_F5F6 storage_v gen_v owner_v now_v opts_v h_ok k h_ne
+    · intro k h_ne
+      rw [translateAcquireOptions_key] at h_ne
+      exact acquire_audit_items_frame_via_F5F6 storage_v gen_v owner_v now_v opts_v k h_ne
+    · intro x
+      exact acquire_rvn_monotonicity_via_F5F6 storage_v gen_v owner_v now_v opts_v x
+  · -- Err branch
+    have h_err : verusIsVariant "core!result.Result." "Err"
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.1) = true :=
+      verusIsVariant_Result_not_Ok_is_Err
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.1) h_ok
+    simp only [h_ok]
+    refine ⟨?_, ?_, ?_⟩
+    · refine ⟨?_, ?_⟩
+      · -- post.items = pre.items via funext from storage_eq.
+        funext k
+        exact congrFun
+          (acquire_err_storage_eq_via_F5F6 storage_v gen_v owner_v now_v opts_v h_err) k
+      · exact acquire_err_counter_frame_via_F5F6 storage_v gen_v owner_v now_v opts_v h_err
+    · intro k h_ne
+      rw [translateAcquireOptions_key] at h_ne
+      exact acquire_audit_items_frame_via_F5F6 storage_v gen_v owner_v now_v opts_v k h_ne
+    · intro x
+      exact acquire_rvn_monotonicity_via_F5F6 storage_v gen_v owner_v now_v opts_v x
+
 end VerusTranslation
 
 /-! ## Domain-typed contract theorems
