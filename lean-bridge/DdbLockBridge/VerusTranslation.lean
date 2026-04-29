@@ -324,6 +324,140 @@ axiom generated_release_ensures
     (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k) ∧
     (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
 
+/-! ## F5+F6 path: domain↔VerusTy translation infrastructure (acquire only)
+
+This block introduces the translation axioms needed to derive
+`acquire_contract`'s body **directly from the F5+F6 axiom**
+`VerusStandalone.ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call`,
+without going through the universal `generated_acquire_ensures`
+axiom. It is the foundation of step 6 partial — only the acquire
+path is wired here; heartbeat and release continue through
+`generated_*_ensures` for now.
+
+### Why these axioms exist
+
+The F5+F6 axiom asserts a postcondition over `VerusTy "..."` types
+(opaque carriers keyed by Rust qualified names). The existing
+contract theorems in `VerusContracts.lean` are stated over the
+domain types (`StorageMap`, `Rvn → Prop`, etc.). Bridging the two
+requires:
+
+* **Domain → VerusTy direction.** The existing translation axioms in
+  this file go VerusTy → domain (e.g. `translateRvn`,
+  `translateLockKey`). To derive a domain-typed contract from a
+  VerusTy-typed F5+F6 fact, we also need the reverse: pick a
+  representative VerusTy value for each domain value, and a
+  round-trip law.
+* **Aggregate-state translation.** The domain `RustState` is built
+  from a `StorageMap` and a `usedRvns : Rvn → Prop` predicate; the
+  F5+F6 call exchanges these as `VerusTy "...VerifiedMemStorage"`
+  and `VerusTy "...RvnGen"`. Linking axioms project these aggregate
+  Verus carriers into the domain shape.
+
+### Soundness shape
+
+Each axiom below is a single-projection trust edge: it asserts one
+bridging fact about how the domain projection of a Verus aggregate
+relates to the underlying `verusField` / `verusOpaqueCall1`
+expressions. The audit point per axiom is the corresponding spec
+function or struct field in `crates/ddb-lock-core-verify/src/`.
+
+### What's still missing for step 6 deep to land
+
+The eventual `acquire_contract_via_F5F6` theorem would unpack
+`(VerusStandalone.acquire_nonblock_call ...).property`, perform
+case analysis on the `Ok` / `Err` branch, and extract each
+~13-conjunct claim (Ok branch) by composing these translation
+axioms with the projection commutation axioms above. Per conjunct
+the proof is mechanical but ~5–15 lines; the full proof is ~150–250
+lines. Heartbeat and release would each be similarly sized. That
+work is intentionally **not** undertaken in this session; the
+infrastructure here is the prerequisite, not the deliverable.
+
+When all three `acquire_contract_via_F5F6` / `heartbeat_..._via_F5F6`
+/ `release_..._via_F5F6` are proven and consumed by `RustStep`'s
+constructors (replacing the current path through
+`generated_*_ensures`), the trust edge transitively visible at the
+top theorem shifts from the three monolithic `generated_*_ensures`
+axioms to the F5+F6 `_call` axioms (already present in
+`GeneratedStandalone.lean`) plus these per-projection translation
+axioms. Each individual edge is then small and locally auditable.
+-/
+
+/-! ### Inverse translations (domain → VerusTy direction). -/
+
+/-- Inverse of `translateRvn`. Picks a representative
+    `VerusTy "uuid::Uuid"` for each domain `Rvn`. Trust edge: the
+    domain Rvn space is in bijection with the verus uuid space (a
+    structural fact about the Verus emit-lean translation, not a
+    semantic claim). -/
+axiom translateRvn_inv : Rvn → VerusTy "uuid::Uuid"
+
+/-- Round-trip law. Combined with `translateRvn`, identifies the
+    domain Rvn type as a quotient/section of the VerusTy uuid. -/
+axiom translateRvn_inv_roundtrip :
+    ∀ x : Rvn, translateRvn (translateRvn_inv x) = x
+
+/-- Inverse of `translateLockKey`. -/
+axiom translateLockKey_inv : LockKey → VerusTy "ddb_lock_core_verify::storage::LockKey"
+
+axiom translateLockKey_inv_roundtrip :
+    ∀ k : LockKey, translateLockKey (translateLockKey_inv k) = k
+
+/-! ### Aggregate carriers (`VerifiedMemStorage`, `RvnGen`).
+
+These axioms model Verus's trait-spec functions
+`ghost_items()` / `ghost_next_lease_token_at()` (storage) and the
+`used` field (gen) as functions producing the domain projections.
+Their semantics: given the Verus aggregate, return the domain
+predicate the rest of `VerusContracts` operates over. -/
+
+/-- The domain `StorageMap` projected from a Verus
+    `VerifiedMemStorage`. Mirrors the trait spec function
+    `VerifiedLockStorage::ghost_items()`. -/
+axiom translateStorageItems :
+    VerusTy "ddb_lock_core_verify::mem_impl::VerifiedMemStorage" → StorageMap
+
+/-- The per-key ghost lease-token counter. Mirrors
+    `VerifiedLockStorage::ghost_next_lease_token_at(k)`. -/
+axiom translateNextLeaseToken :
+    VerusTy "ddb_lock_core_verify::mem_impl::VerifiedMemStorage" → LockKey → Nat
+
+/-- The `usedRvns` predicate projected from a Verus `RvnGen`. -/
+axiom translateGenUsed :
+    VerusTy "ddb_lock_core_verify::rvn::RvnGen" → (Rvn → Prop)
+
+/-- Linkage: domain `usedRvns` membership ↔ VerusTy `used` set
+    membership of the inverse-translated rvn.
+
+    This is the load-bearing bridge: when an F5+F6 postcondition
+    asserts `verusSetContains gen.used a = true` for a quantified
+    `a : VerusTy "uuid::Uuid"`, applying it to `translateRvn_inv x`
+    yields a domain claim `translateGenUsed gen x` via this axiom. -/
+axiom translateGenUsed_iff
+    (g : VerusTy "ddb_lock_core_verify::rvn::RvnGen") (x : Rvn) :
+    translateGenUsed g x ↔
+    verusSetContains
+      (verusField
+        (α := VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+        (β := VerusSet (VerusTy "uuid::Uuid"))
+        "ddb_lock_core_verify!rvn.RvnGen." "RvnGen" "used" g)
+      (translateRvn_inv x) = true
+
+/-- Linkage: domain `StorageMap.dom` (key membership) ↔ VerusTy
+    `verusMapDom` on `ghost_items`. -/
+axiom translateStorageItems_dom_iff
+    (s : VerusTy "ddb_lock_core_verify::mem_impl::VerifiedMemStorage")
+    (k : LockKey) :
+    (translateStorageItems s).dom k ↔
+    verusSetContains
+      (verusMapDom
+        (verusOpaqueCall1
+          (α := VerusMap (VerusTy "ddb_lock_core_verify::storage::LockKey")
+                          (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
+          "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." s))
+      (translateLockKey_inv k) = true
+
 end VerusTranslation
 
 /-! ## Domain-typed contract theorems
