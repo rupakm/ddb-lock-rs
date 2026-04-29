@@ -780,6 +780,45 @@ theorem acquire_ok_next_token_inc_via_F5F6
       translateLockKey_roundtrip]
   exact h_inc
 
+/-- Ok-branch lease-token-equals-pre-counter conjunct: the issued
+    lock item's lease token equals the per-key counter at `opts.key`
+    *before* the call. Projects from the 6th sub-conjunct of the
+    Ok-branch body (`B6`). -/
+theorem acquire_ok_lease_token_eq_pre_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    (translateLockItem
+        (verusField
+          (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+          "core!result.Result." "Ok" "0"
+          ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+              storage_v gen_v owner_v now_v opts_v).val.1))).stored.leaseToken =
+      translateNextLeaseTokenS storage_v
+        (translateLockKey
+          (verusField
+            (α := VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+            (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+            "ddb_lock_core_verify!protocol.acquire.AcquireOptions."
+            "AcquireOptions" "key" opts_v)) := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  have h_ok_branch := h_call_post.2.1
+  rw [h_ok] at h_ok_branch
+  simp at h_ok_branch
+  have h_lt := h_ok_branch.1.1.2
+  -- LHS rewrite: project through translateLockItem and translateStoredLock.
+  rw [translate_LockItem_stored, translate_StoredLock_leaseToken,
+      translateNextLeaseTokenS_iff, translateLockKey_roundtrip]
+  exact h_lt
+
 end VerusTranslation
 
 /-! ## Domain-typed contract theorems
