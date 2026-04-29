@@ -315,10 +315,20 @@ Detailed write-ups in `findings-for-paper.md`.
    **Not done:** the per-conjunct proof body (~150–250 lines per
    protocol function), and an **F7 coverage expansion** in
    emit-lean to capture the full ensures content (currently the F5+F6
-   acquire_nonblock axiom drops ~10 of ~13 Ok-branch conjuncts because
-   `lower_prop_exp` can't handle trait spec function calls and spec-fn
-   composition). Without F7, step 6 deep can only refactor the
-   conjuncts F5+F6 actually carries.
+   acquire_nonblock axiom drops 2 of 4 ensures clauses — the Err-branch
+   storage equality + counter-forall, and the Ok-branch storage.dom +
+   stored_lock_eq + lease_token ensures — because `lower_prop_exp`
+   can't handle some construct in those match-bodies).
+   **F7 prep (verus commit `63dd5ed9`):** opt-in diagnostic
+   (`VIR_TO_LEAN_DIAG_DROPPED=1`) now surfaces dropped clauses with
+   their SST top-level shape on stderr. All dropped clauses are
+   `match r {...}` desugarings (`bind Let(tmp%% -> r) ...`). The
+   actual lowerer fixes — per-construct handlers for the failing
+   match-body content — remain future work, since each requires
+   tracing a specific SST pattern through `lower_prop_exp` /
+   `lower_term_exp` / `lower_bool_term`. Without F7's coverage
+   expansion, step 6 deep can only refactor the conjuncts F5+F6
+   currently carries.
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s
