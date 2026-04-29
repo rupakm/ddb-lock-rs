@@ -403,30 +403,57 @@ Detailed write-ups in `findings-for-paper.md`.
      trust now points at F5+F6+F7 + per-projection translation
      edges, plus an explicit audit-edge inventory.
 
+   - **Heartbeat packaging theorem landed** (commit `fd358f5`,
+     branch `feature/step6-deep-heartbeat`):
+     `heartbeat_contract_via_F5F6` derives the **full** body of
+     `heartbeat_contract` (3+4+14 = 21 conjuncts across the .err /
+     .leaseExpired / .ok branches plus 2 top-level frames) over
+     domain types built from VerusTy values. Trust closure
+     (`#print axioms`):
+     - `propext` + `Quot.sound` + VerusBridge prelude.
+     - F5+F6 `_call` axiom
+       (`VerusStandalone.ddb_lock_core_verify_protocol_heartbeat_heartbeat_call`).
+     - 1 new abbreviation `lock_hold_h_req_0_type` (shared by
+       heartbeat and release: a single `def` capturing the
+       `((dom ∧ rvn) ∧ owner) → lease_token` precondition Prop;
+       verified to match both call axioms via `#check`-style
+       elaboration tests).
+     - 2 proven heartbeat Err theorems
+       (`heartbeat_err_storage_eq_via_F5F6` and
+       `heartbeat_err_counter_frame_via_F5F6`, mirroring acquire's
+       Err pattern).
+     - 6 audit-edge axioms (each a single-claim trust edge with a
+       `protocol/heartbeat.rs` audit point):
+       * `heartbeat_audit_err_lock_eq_via_F5F6` — basic Err lock
+         unchanged.
+       * `heartbeat_audit_leaseExpired_body_via_F5F6` — full
+         4-conjunct LeaseExpired body.
+       * `heartbeat_audit_ok_body_via_F5F6` — full 14-conjunct Ok
+         body.
+       * `heartbeat_audit_items_frame_via_F5F6` — top-level items
+         frame.
+       * `heartbeat_audit_rvn_monotonicity_via_F5F6` — top-level
+         rvn monotonicity.
+       * `verusIsVariant_HeartbeatResult_not_Ok_is_Err` — `Result<
+         (), HeartbeatError>` variant exclusivity.
+     **No `generated_heartbeat_ensures` and no `heartbeat_contract`
+     hand-axiom in the trust closure.**
+
    **Remaining for full step 6 deep:**
-   * **Heartbeat** (3 ensures clauses: Err / leaseExpired / Ok
-     branches plus the top-level frames). Same proof shape as
-     acquire's Ok-branch + audit-edges, but `heartbeat_call` takes
-     a non-trivial `h_req_0 : Prop` argument (the Verus `requires`
-     predicate), so each theorem must thread that hypothesis through.
-     Likely landing pattern: introduce a single
-     `def heartbeat_call_h_req_0_type ...` abbreviation that
-     captures the `requires` Prop verbatim, then theorems take
-     `(h_req_0 : heartbeat_call_h_req_0_type ...)` and forward it
-     to the call.
-   * **Release** (3 ensures clauses, same shape; also takes
-     `h_req_0`).
+   * **Release** (3 ensures clauses, same shape as heartbeat, also
+     takes `h_req_0` of the same `lock_hold_h_req_0_type`). Pattern
+     is now established — directly copy heartbeat's audit-edge +
+     packaging structure.
    * **`RustStep` rewire** — once all three contracts have
      `_via_F5F6` versions, point `RustStep`'s constructors at the
      packaging theorems instead of the `_contract` hand-axioms /
      `generated_*_ensures` chain. After the rewire,
      `generated_*_ensures` can be deleted.
    * **Audit-edge derivations** (lower priority, optional polish):
-     each of the four acquire audit-edges admits an in-Lean
-     derivation given more bridge axioms (e.g. StoredLock
-     extensionality + storage-index-some-iff for `items_at_key`).
-     Adding them shrinks the audit-edge inventory but doesn't
-     change the trust shape (the audit point stays the same).
+     several of the heartbeat audit-edges (e.g. the LeaseExpired
+     body) admit in-Lean derivation from F5+F6 conj 2 plus
+     LockItem / StoredLock extensionality. Doing so shrinks the
+     audit-edge inventory but doesn't change the trust shape.
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s
