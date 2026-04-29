@@ -405,6 +405,17 @@ axiom translateLockKey_inv : LockKey → VerusTy "ddb_lock_core_verify::storage:
 axiom translateLockKey_inv_roundtrip :
     ∀ k : LockKey, translateLockKey (translateLockKey_inv k) = k
 
+/-- Other direction of the round-trip. Trust edge: `translateLockKey`
+    is injective, i.e. distinct VerusTy `LockKey` values map to
+    distinct domain `LockKey` values. This holds because emit-lean's
+    `translateLockKey` is a structural cast, not a quotient. With this
+    axiom plus `translateLockKey_inv_roundtrip`, the two carriers are
+    in bijection (which is the structural fact the comments on the
+    original `_inv` axioms allude to). -/
+axiom translateLockKey_roundtrip :
+    ∀ k_v : VerusTy "ddb_lock_core_verify::storage::LockKey",
+      translateLockKey_inv (translateLockKey k_v) = k_v
+
 /-! ### Aggregate carriers (`VerifiedMemStorage`, `RvnGen`).
 
 These axioms model Verus's trait-spec functions
@@ -720,6 +731,54 @@ theorem acquire_ok_counter_frame_via_F5F6
   intro h_eq
   apply h_ne
   rw [← h_eq, translateLockKey_inv_roundtrip]
+
+/-- Ok-branch counter-increment conjunct: across an `acquire_nonblock`
+    call that returns `Ok`, the per-key lease-token counter at `opts.key`
+    is exactly one larger than before. Projects from the 7th sub-conjunct
+    of the Ok-branch body (`B7`, `next_token_post = next_token_pre + 1`
+    inside `if Ok then …`). -/
+theorem acquire_ok_next_token_inc_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    translateNextLeaseTokenS
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.2.1)
+        (translateLockKey
+          (verusField
+            (α := VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+            (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+            "ddb_lock_core_verify!protocol.acquire.AcquireOptions."
+            "AcquireOptions" "key" opts_v)) =
+      translateNextLeaseTokenS storage_v
+          (translateLockKey
+            (verusField
+              (α := VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+              (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+              "ddb_lock_core_verify!protocol.acquire.AcquireOptions."
+              "AcquireOptions" "key" opts_v)) + 1 := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  have h_ok_branch := h_call_post.2.1
+  rw [h_ok] at h_ok_branch
+  simp at h_ok_branch
+  -- B7 is the second-to-last conjunct: `.1.2` of the left-associated chain.
+  have h_inc := h_ok_branch.1.2
+  -- Both sides of the goal mention `translateNextLeaseTokenS s
+  -- (translateLockKey opts_v.key)`. After unfolding via
+  -- `translateNextLeaseTokenS_iff`, the inner argument becomes
+  -- `translateLockKey_inv (translateLockKey opts_v.key)` which
+  -- collapses via `translateLockKey_roundtrip` to `opts_v.key`. The
+  -- F5+F6 fact then applies directly.
+  rw [translateNextLeaseTokenS_iff, translateNextLeaseTokenS_iff,
+      translateLockKey_roundtrip]
+  exact h_inc
 
 end VerusTranslation
 
