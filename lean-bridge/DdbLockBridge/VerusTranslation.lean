@@ -1310,6 +1310,168 @@ theorem acquire_contract_via_F5F6
     · intro x
       exact acquire_rvn_monotonicity_via_F5F6 storage_v gen_v owner_v now_v opts_v x
 
+/-! ### Step 6 deep — heartbeat: h_req_0 abbreviation + Err-branch theorems
+
+`heartbeat_call` and `release_call` share the same precondition
+shape (the only references are to `storage` and `lock`):
+
+  `((dom = true ∧ rvn(items[key]) = rvn(stored)) ∧
+    owner(items[key]) = owner(stored)) →
+   lease_token(items[key]) = lease_token(stored)`
+
+We capture this once as a single `def` and reuse it for both. -/
+
+/-- Verbatim Verus-emitted precondition for `heartbeat_call` /
+    `release_call`. Mirrors the inline `h_req_0 : Prop` parameter type
+    in `GeneratedStandalone.lean`. The structure is `((A ∧ B) ∧ C) → D`. -/
+def lock_hold_h_req_0_type
+    (storage : VerusTy "S")
+    (lock : VerusTy "ddb_lock_core_verify::storage::LockItem") : Prop :=
+  ((verusSetContains
+        (verusMapDom
+          (verusOpaqueCall1
+            (α := VerusMap (VerusTy "ddb_lock_core_verify::storage::LockKey")
+                            (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
+            "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." storage))
+        (verusField
+          (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+          "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "key"
+          (verusField
+            (α := VerusTy "ddb_lock_core_verify::storage::LockItem")
+            (β := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+            "ddb_lock_core_verify!storage.LockItem." "LockItem" "stored" lock)) = true ∧
+      verusField
+          (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+          (β := VerusTy "uuid::Uuid")
+          "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "rvn"
+          (verusMapIndex
+            (verusOpaqueCall1
+              (α := VerusMap (VerusTy "ddb_lock_core_verify::storage::LockKey")
+                              (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
+              "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." storage)
+            (verusField
+              (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+              (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+              "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "key"
+              (verusField
+                (α := VerusTy "ddb_lock_core_verify::storage::LockItem")
+                (β := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+                "ddb_lock_core_verify!storage.LockItem." "LockItem" "stored" lock))) =
+        verusField
+          (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+          (β := VerusTy "uuid::Uuid")
+          "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "rvn"
+          (verusField
+            (α := VerusTy "ddb_lock_core_verify::storage::LockItem")
+            (β := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+            "ddb_lock_core_verify!storage.LockItem." "LockItem" "stored" lock)) ∧
+    verusField
+        (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+        (β := VerusTy "alloc::string::String")
+        "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "owner"
+        (verusMapIndex
+          (verusOpaqueCall1
+            (α := VerusMap (VerusTy "ddb_lock_core_verify::storage::LockKey")
+                            (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
+            "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." storage)
+          (verusField
+            (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+            (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+            "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "key"
+            (verusField
+              (α := VerusTy "ddb_lock_core_verify::storage::LockItem")
+              (β := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+              "ddb_lock_core_verify!storage.LockItem." "LockItem" "stored" lock))) =
+      verusField
+        (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+        (β := VerusTy "alloc::string::String")
+        "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "owner"
+        (verusField
+          (α := VerusTy "ddb_lock_core_verify::storage::LockItem")
+          (β := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+          "ddb_lock_core_verify!storage.LockItem." "LockItem" "stored" lock)) →
+  verusField
+      (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+      (β := Nat)
+      "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "lease_token"
+      (verusMapIndex
+        (verusOpaqueCall1
+          (α := VerusMap (VerusTy "ddb_lock_core_verify::storage::LockKey")
+                          (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
+          "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." storage)
+        (verusField
+          (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+          "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "key"
+          (verusField
+            (α := VerusTy "ddb_lock_core_verify::storage::LockItem")
+            (β := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+            "ddb_lock_core_verify!storage.LockItem." "LockItem" "stored" lock))) =
+    verusField
+      (α := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+      (β := Nat)
+      "ddb_lock_core_verify!storage.StoredLock." "StoredLock" "lease_token"
+      (verusField
+        (α := VerusTy "ddb_lock_core_verify::storage::LockItem")
+        (β := VerusTy "ddb_lock_core_verify::storage::StoredLock")
+        "ddb_lock_core_verify!storage.LockItem." "LockItem" "stored" lock)
+
+/-- Heartbeat Err-branch storage map equality. Across an Err-result
+    `heartbeat` call, the storage map projection is unchanged. Mirrors
+    `acquire_err_storage_eq_via_F5F6`. -/
+theorem heartbeat_err_storage_eq_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::heartbeat::HeartbeatOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v)
+    (h_err : verusIsVariant "core!result.Result." "Err"
+      ((ddb_lock_core_verify_protocol_heartbeat_heartbeat_call
+          storage_v gen_v lock_v now_v opts_v h_req_0).val.1) = true) :
+    translateStorageItemsS
+      ((ddb_lock_core_verify_protocol_heartbeat_heartbeat_call
+          storage_v gen_v lock_v now_v opts_v h_req_0).val.2.1) =
+    translateStorageItemsS storage_v := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_heartbeat_heartbeat_call
+        storage_v gen_v lock_v now_v opts_v h_req_0).property
+  have h_err_branch := h_call_post.1
+  rw [h_err] at h_err_branch
+  simp at h_err_branch
+  have h_storage_eq := h_err_branch.1
+  exact translateStorageItemsS_congr _ _ h_storage_eq
+
+/-- Heartbeat Err-branch counter-frame: the per-key lease-token
+    counter is unchanged across an Err-result `heartbeat` call.
+    Mirrors `acquire_err_counter_frame_via_F5F6`. -/
+theorem heartbeat_err_counter_frame_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::heartbeat::HeartbeatOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v)
+    (h_err : verusIsVariant "core!result.Result." "Err"
+      ((ddb_lock_core_verify_protocol_heartbeat_heartbeat_call
+          storage_v gen_v lock_v now_v opts_v h_req_0).val.1) = true) :
+    ∀ k : LockKey,
+      translateNextLeaseTokenS
+        ((ddb_lock_core_verify_protocol_heartbeat_heartbeat_call
+            storage_v gen_v lock_v now_v opts_v h_req_0).val.2.1) k =
+      translateNextLeaseTokenS storage_v k := by
+  intro k
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_heartbeat_heartbeat_call
+        storage_v gen_v lock_v now_v opts_v h_req_0).property
+  have h_err_branch := h_call_post.1
+  rw [h_err] at h_err_branch
+  simp at h_err_branch
+  have h_counter := h_err_branch.2
+  rw [translateNextLeaseTokenS_iff, translateNextLeaseTokenS_iff]
+  exact h_counter (translateLockKey_inv k)
+
 end VerusTranslation
 
 /-! ## Domain-typed contract theorems
