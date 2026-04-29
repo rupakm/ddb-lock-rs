@@ -399,6 +399,12 @@ axiom translateRvn_inv : Rvn → VerusTy "uuid::Uuid"
 axiom translateRvn_inv_roundtrip :
     ∀ x : Rvn, translateRvn (translateRvn_inv x) = x
 
+/-- Other direction of the round-trip. Trust edge: `translateRvn` is
+    injective. With this axiom plus `translateRvn_inv_roundtrip`, the
+    two carriers are in bijection. -/
+axiom translateRvn_roundtrip :
+    ∀ u_v : VerusTy "uuid::Uuid", translateRvn_inv (translateRvn u_v) = u_v
+
 /-- Inverse of `translateLockKey`. -/
 axiom translateLockKey_inv : LockKey → VerusTy "ddb_lock_core_verify::storage::LockKey"
 
@@ -943,6 +949,76 @@ theorem acquire_ok_key_eq_opts_via_F5F6
   have h_k := h_ok_branch.1.1.1.1.1.1.1.2
   rw [translate_LockItem_stored, translate_StoredLock_key]
   exact congrArg translateLockKey h_k
+
+/-- Ok-branch rvn-pre-not-used conjunct: the rvn carried by the
+    issued `LockItem.stored` is not yet in the pre-call rvn-gen's
+    used set. Projects from the first half of top-level conjunct 3
+    (`.2.2.1`, the Ok-only rvn-collision pair). -/
+theorem acquire_ok_rvn_pre_not_used_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    ¬ translateGenUsed gen_v
+        ((translateLockItem
+            (verusField
+              (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+              (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+              "core!result.Result." "Ok" "0"
+              ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+                  storage_v gen_v owner_v now_v opts_v).val.1))).stored).rvn := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  -- Project to `.2.2.1` — the Ok-only rvn-collision pair clause.
+  have h_rvn_pair := h_call_post.2.2.1
+  rw [h_ok] at h_rvn_pair
+  simp at h_rvn_pair
+  -- After `simp`, `¬ X = true` is normalised to `X = false`.
+  have h_pre := h_rvn_pair.1
+  -- Translate the LHS predicate through stored.rvn to verusField form.
+  rw [translate_LockItem_stored, translate_StoredLock_rvn,
+      translateGenUsed_iff, translateRvn_roundtrip]
+  intro h_eq
+  rw [h_eq] at h_pre
+  exact Bool.noConfusion h_pre
+
+/-- Ok-branch rvn-post-used conjunct: the rvn carried by the issued
+    `LockItem.stored` is in the post-call rvn-gen's used set.
+    Projects from the second half of top-level conjunct 3 (`.2.2.1`). -/
+theorem acquire_ok_rvn_post_used_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    translateGenUsed
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.2.2)
+        ((translateLockItem
+            (verusField
+              (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+              (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+              "core!result.Result." "Ok" "0"
+              ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+                  storage_v gen_v owner_v now_v opts_v).val.1))).stored).rvn := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  have h_rvn_pair := h_call_post.2.2.1
+  rw [h_ok] at h_rvn_pair
+  simp at h_rvn_pair
+  have h_post := h_rvn_pair.2
+  rw [translate_LockItem_stored, translate_StoredLock_rvn,
+      translateGenUsed_iff, translateRvn_roundtrip]
+  exact h_post
 
 end VerusTranslation
 
