@@ -322,28 +322,77 @@ Detailed write-ups in `findings-for-paper.md`.
    - Translation infrastructure axioms landed (commit `e68a2bd`).
    - F7 unblocked the coverage gap (verus `a6c84b1e`, ddb-lock-rs
      `008fa32`): full Verus ensures content now in F5+F6+F7 axioms.
-   - **Three conjunct proofs landed** (commits `4a500c7`, `0a8621c`,
-     `6791952`): `acquire_rvn_monotonicity_via_F5F6` (the top-level
-     subset_of), `acquire_err_counter_frame_via_F5F6` (per-key counter
-     unchanged in Err case), `acquire_err_storage_eq_via_F5F6` (storage
-     map projection unchanged in Err case). Each proves a domain-typed
-     conjunct of `acquire_contract`'s body from the F5+F6+F7 `_call`
-     axiom + translation infrastructure, with **no sorry and no
+   - **Three Err / monotonicity conjuncts landed** (commits `4a500c7`,
+     `0a8621c`, `6791952`): `acquire_rvn_monotonicity_via_F5F6` (the
+     top-level subset_of), `acquire_err_counter_frame_via_F5F6`
+     (per-key counter unchanged in Err case),
+     `acquire_err_storage_eq_via_F5F6` (storage map projection
+     unchanged in Err case). Each proves a domain-typed conjunct of
+     `acquire_contract`'s body from the F5+F6+F7 `_call` axiom +
+     translation infrastructure, with **no sorry and no
      `generated_*_ensures`** in the trust edge. `#print axioms` on
      each shows precisely `[propext, ..prelude.., <fn>_call,
      <2–3 translation axioms>]`. ~10-line proofs, mechanical.
-   **Remaining for full step 6 deep:** ~12 Ok-branch conjuncts of
-   `acquire_contract`'s body (item-derived claims like
-   `item.stored.isReleased = false`, `item.stored.key = opts.key`,
-   the lease-token claims, etc.) plus a packaging step for the full
-   `acquire_contract_via_F5F6`. Each Ok-branch conjunct needs a
-   case-split on `r_v` being Ok and then projection through nested
-   conjuncts; the technique is the same as the Err-case proofs but
-   the projection paths are deeper. Same scaling for `heartbeat`
-   and `release`. Once all three contracts have `_via_F5F6` versions
-   and `RustStep` is rewired to consume them, `generated_*_ensures`
-   axioms can be deleted; the top-theorem axiom closure shifts to
-   F5+F6+F7 + the translation projection axioms.
+   - **Ten Ok-branch conjuncts landed** (commits `bba00e5`,
+     `af8177e`, `1d5a4c2`, `309f4e3` (4-in-1), `427f00b` (2-in-1),
+     `6c5e747`):
+     1. `acquire_ok_counter_frame_via_F5F6` — `∀ k ≠ opts.key, post
+        counter k = pre counter k`.
+     2. `acquire_ok_next_token_inc_via_F5F6` — counter at `opts.key`
+        increments by 1.
+     3. `acquire_ok_lease_token_eq_pre_via_F5F6` — issued
+        `item.stored.leaseToken = pre counter opts.key`.
+     4. `acquire_ok_acquired_at_now_via_F5F6` —
+        `item.acquiredAt = now`.
+     5. `acquire_ok_is_released_false_via_F5F6` —
+        `item.stored.isReleased = false`.
+     6. `acquire_ok_owner_eq_via_F5F6` — `item.stored.owner = owner`.
+     7. `acquire_ok_key_eq_opts_via_F5F6` —
+        `item.stored.key = opts.key`.
+     8. `acquire_ok_rvn_pre_not_used_via_F5F6` —
+        `¬ pre.usedRvns item.stored.rvn`.
+     9. `acquire_ok_rvn_post_used_via_F5F6` —
+        `post.usedRvns item.stored.rvn`.
+     10. `acquire_ok_items_dom_via_F5F6` —
+         `post.items.dom item.stored.key`.
+     Each proof projects from the appropriate position in `(call
+     ...).property` (top-level `.2.1` for the 8 Ok-body conjuncts,
+     `.2.2.1` for the rvn-pair), specialises the wrapping `if Ok
+     then ... else True` via `rw [h_ok]; simp`, peels the
+     left-associated conjunction chain via repeated `.1`/`.2`, and
+     transports the F5+F6 fact into domain shape via the relevant
+     `translate_<Type>_<field>` projection-commutation axioms.
+   - **Three new translation axioms** added in this session, each a
+     single-line trust edge: `translateLockKey_roundtrip` and
+     `translateRvn_roundtrip` (the `VerusTy → domain → VerusTy`
+     direction of the round-trip, completing the bijection alongside
+     the existing `_inv_roundtrip` axioms), and
+     `translateStorageItemsS_dom_iff_vk` (a vk-form of the existing
+     `translateStorageItems_dom_iff` for the polymorphic `VerusTy
+     "S"` storage type, accepting the key in VerusTy form so proofs
+     don't have to bottom-roundtrip through the inv).
+   **Remaining for full step 6 deep:** ~3 Ok-branch conjuncts not
+   yet projected (the storage-map-stored-fields chain that
+   collectively gives `post.items item.stored.key = some
+   item.stored`, plus the `pre.items …` disjunction that does *not*
+   appear in the F5+F6 ensures and would need either an additional
+   trust-edge axiom or a strengthening of the Verus contract — see
+   audit note below); a packaging theorem `acquire_contract_via_F5F6`
+   combining all conjuncts; same scaling for `heartbeat` (3 ensures
+   clauses) and `release` (3 ensures clauses). Once all three
+   contracts have `_via_F5F6` versions and `RustStep` is rewired to
+   consume them, `generated_*_ensures` axioms can be deleted.
+
+   **Audit note (pre-items disjunction).** The domain-typed
+   `acquire_contract` has a clause `pre.items item.stored.key = none
+   ∨ ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased =
+   true`. This does *not* appear verbatim in the F5+F6+F7 emitted
+   ensures of `acquire_nonblock` — the Verus side instead encodes
+   the same precondition implicitly through the `requires` clause.
+   Resolving this for the packaging theorem will require either
+   surfacing the `requires` clause as a hypothesis to the bridge
+   theorem, or adding a small audit-edge axiom. Filed here so the
+   next worker doesn't try to project a non-existent conjunct.
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s
