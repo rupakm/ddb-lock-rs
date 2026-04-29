@@ -306,12 +306,19 @@ Detailed write-ups in `findings-for-paper.md`.
    plus a discharged `theorem <fn> := by rw [h_call]; exact (...).property`.
    Validated in isolation (in-tree `lake build` blocked by leslie
    alignment). See § "T2 trust edge — formalisation."
-6. ⏳ **Rewire `VerusContracts.lean`** to derive Layer-4 conjuncts via
-   the F5 `<fn>_call` axioms and `<fn>` theorems, replacing per-conjunct
-   hand-transcribed axioms. Each Layer-4 derivation now requires
-   supplying an `h_call` witness (constructible from `(<fn>_call …).val`)
-   so the postcondition can be extracted. Independent of leslie branch
-   state until linked into `Refinement.lean`.
+6. 🔄 **Rewire `VerusContracts.lean`** to derive Layer-4 conjuncts
+   via F5+F6 axioms. **Partial progress (commit `e68a2bd`):**
+   translation infrastructure axioms landed in `VerusTranslation.lean`
+   (`translateRvn_inv`, `translateLockKey_inv`, `translateStorageItems`,
+   `translateGenUsed`, plus iff-linkage axioms). These are the
+   prerequisites for an `acquire_contract_via_F5F6` theorem.
+   **Not done:** the per-conjunct proof body (~150–250 lines per
+   protocol function), and an **F7 coverage expansion** in
+   emit-lean to capture the full ensures content (currently the F5+F6
+   acquire_nonblock axiom drops ~10 of ~13 Ok-branch conjuncts because
+   `lower_prop_exp` can't handle trait spec function calls and spec-fn
+   composition). Without F7, step 6 deep can only refactor the
+   conjuncts F5+F6 actually carries.
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s
