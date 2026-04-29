@@ -819,6 +819,131 @@ theorem acquire_ok_lease_token_eq_pre_via_F5F6
       translateNextLeaseTokenS_iff, translateLockKey_roundtrip]
   exact h_lt
 
+/-- Ok-branch acquired-at-equals-now conjunct: the returned
+    `LockItem.acquiredAt` equals the call's `now` argument. Projects
+    from the 5th sub-conjunct of the Ok-branch body (`B5`). -/
+theorem acquire_ok_acquired_at_now_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    (translateLockItem
+        (verusField
+          (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+          "core!result.Result." "Ok" "0"
+          ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+              storage_v gen_v owner_v now_v opts_v).val.1))).acquiredAt =
+      translateInstant now_v := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  have h_ok_branch := h_call_post.2.1
+  rw [h_ok] at h_ok_branch
+  simp at h_ok_branch
+  have h_at := h_ok_branch.1.1.1.2
+  rw [translate_LockItem_acquiredAt]
+  exact congrArg translateInstant h_at
+
+/-- Ok-branch is-released-false conjunct: the returned
+    `LockItem.stored.isReleased` is `false`. Projects from the 4th
+    sub-conjunct of the Ok-branch body (`B4`). -/
+theorem acquire_ok_is_released_false_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    (translateLockItem
+        (verusField
+          (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+          "core!result.Result." "Ok" "0"
+          ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+              storage_v gen_v owner_v now_v opts_v).val.1))).stored.isReleased = false := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  have h_ok_branch := h_call_post.2.1
+  rw [h_ok] at h_ok_branch
+  simp at h_ok_branch
+  have h_ir := h_ok_branch.1.1.1.1.2
+  rw [translate_LockItem_stored, translate_StoredLock_isReleased]
+  exact h_ir
+
+/-- Ok-branch owner-equals-arg conjunct: the returned
+    `LockItem.stored.owner` equals the `owner` argument. Projects
+    from the 2nd post-`A_block` sub-conjunct of the Ok-branch body
+    (`B2`). -/
+theorem acquire_ok_owner_eq_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    (translateLockItem
+        (verusField
+          (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+          "core!result.Result." "Ok" "0"
+          ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+              storage_v gen_v owner_v now_v opts_v).val.1))).stored.owner =
+      translateOwner owner_v := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  have h_ok_branch := h_call_post.2.1
+  rw [h_ok] at h_ok_branch
+  simp at h_ok_branch
+  have h_ow := h_ok_branch.1.1.1.1.1.1.2
+  rw [translate_LockItem_stored, translate_StoredLock_owner]
+  exact congrArg translateOwner h_ow
+
+/-- Ok-branch key-equals-opts conjunct: the returned
+    `LockItem.stored.key` equals `opts.key`. Projects from the 1st
+    post-`A_block` sub-conjunct of the Ok-branch body (`B1`). -/
+theorem acquire_ok_key_eq_opts_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    (translateLockItem
+        (verusField
+          (α := VerusTy "core::result::Result<ddb_lock_core_verify::storage::LockItem, ddb_lock_core_verify::protocol::acquire::AcquireError>")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockItem")
+          "core!result.Result." "Ok" "0"
+          ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+              storage_v gen_v owner_v now_v opts_v).val.1))).stored.key =
+      translateLockKey
+        (verusField
+          (α := VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+          (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+          "ddb_lock_core_verify!protocol.acquire.AcquireOptions."
+          "AcquireOptions" "key" opts_v) := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  have h_ok_branch := h_call_post.2.1
+  rw [h_ok] at h_ok_branch
+  simp at h_ok_branch
+  have h_k := h_ok_branch.1.1.1.1.1.1.1.2
+  rw [translate_LockItem_stored, translate_StoredLock_key]
+  exact congrArg translateLockKey h_k
+
 end VerusTranslation
 
 /-! ## Domain-typed contract theorems
