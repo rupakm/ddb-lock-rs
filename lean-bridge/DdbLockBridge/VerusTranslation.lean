@@ -636,6 +636,91 @@ theorem acquire_rvn_monotonicity_via_F5F6
     exact this
   exact h_forall (translateRvn_inv x) h_pre
 
+/-! ### Step 6 deep — Ok-branch conjunct proofs
+
+This section adds the Ok-branch conjunct demonstrations (companion to the
+three Err-branch / monotonicity proofs above). Each derives one conjunct
+of `acquire_contract`'s Ok body directly from
+`(acquire_nonblock_call ...).property` plus the translation axioms.
+
+The `h_ok : verusIsVariant ... "Ok" r = true` hypothesis specialises the
+relevant `if Ok then ... else True` block to its body; from there each
+conjunct is projected via `.1` / `.2.X` and the F5+F6 fact is rewritten
+into domain form via the `_iff` / projection-commutation axioms.
+
+When all 12 Ok conjuncts (plus the existing 3 Err / monotonicity proofs)
+land, `acquire_contract_via_F5F6` is a packaging theorem combining them
+with linkage hypotheses parameterising over the F5+F6 call result. -/
+
+/-- Bridge axiom: the polymorphic-storage analogue of
+    `translateStorageItems_dom_iff`, but with the key passed in VerusTy
+    form. This avoids a `translateLockKey_inv ∘ translateLockKey`
+    round-trip in proofs whose key originates from F5+F6 in
+    `VerusTy "...LockKey"` shape (e.g. `item.stored.key` projected from
+    the call result). Trust edge: the domain `dom`-membership of
+    `(translateStorageItemsS s)` at a translated VerusTy key matches
+    the verus `verusSetContains (verusMapDom (ghost_items s))` test on
+    the same VerusTy key — i.e. translation is a homomorphism over the
+    `dom` predicate. -/
+axiom translateStorageItemsS_dom_iff_vk
+    (s : VerusTy "S")
+    (k_v : VerusTy "ddb_lock_core_verify::storage::LockKey") :
+    (translateStorageItemsS s).dom (translateLockKey k_v) ↔
+    verusSetContains
+      (verusMapDom
+        (verusOpaqueCall1
+          (α := VerusMap (VerusTy "ddb_lock_core_verify::storage::LockKey")
+                          (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
+          "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." s))
+      k_v = true
+
+/-- Ok-branch counter-frame conjunct: across an `acquire_nonblock` call
+    that returns `Ok`, the per-key lease-token counter is unchanged for
+    every key other than `opts.key`. Projects from the 8th sub-conjunct
+    of the Ok-branch body (the universally quantified counter-frame
+    inside `if Ok then …`). -/
+theorem acquire_ok_counter_frame_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    ∀ k : LockKey,
+      k ≠ translateLockKey
+            (verusField
+              (α := VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+              (β := VerusTy "ddb_lock_core_verify::storage::LockKey")
+              "ddb_lock_core_verify!protocol.acquire.AcquireOptions."
+              "AcquireOptions" "key" opts_v) →
+      translateNextLeaseTokenS
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.2.1)
+        k =
+      translateNextLeaseTokenS storage_v k := by
+  intro k h_ne
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  -- Project to the Ok branch (`.2.1`).
+  have h_ok_branch := h_call_post.2.1
+  rw [h_ok] at h_ok_branch
+  simp at h_ok_branch
+  -- The Ok branch unfolds to a left-associated chain of 10 conjuncts.
+  -- Last conjunct (`.2`) is the counter-frame forall over LockKey.
+  have h_counter_forall := h_ok_branch.2
+  -- Apply at the inverse-translated key. The non-equality side
+  -- condition needs to be lifted to VerusTy form.
+  have h_counter_at_k := h_counter_forall (translateLockKey_inv k)
+  -- Discharge the side condition via inverse-roundtrip on `opts_v.key`.
+  rw [translateNextLeaseTokenS_iff, translateNextLeaseTokenS_iff]
+  apply h_counter_at_k
+  intro h_eq
+  apply h_ne
+  rw [← h_eq, translateLockKey_inv_roundtrip]
+
 end VerusTranslation
 
 /-! ## Domain-typed contract theorems
