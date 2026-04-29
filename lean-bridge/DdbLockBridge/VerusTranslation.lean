@@ -459,6 +459,27 @@ axiom translateStorageItems_dom_iff
           "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." s))
       (translateLockKey_inv k) = true
 
+/-- Linkage for the storage that protocol functions take generically
+    (`VerusTy "S"`). Mirrors `translateNextLeaseToken` but is
+    parameterised on the un-instantiated `S`, since
+    `acquire_nonblock_call`'s storage argument has type
+    `VerusTy "S"` (the trait's type parameter as a string key).
+    Trust edge: each `S : VerifiedLockStorage` has the same trait
+    spec function shape; the domain projection is independent of S. -/
+axiom translateNextLeaseTokenS :
+    VerusTy "S" → LockKey → Nat
+
+/-- The trait spec function `ghost_next_lease_token_at` on `VerusTy "S"`
+    matches the domain projection up to the `LockKey` translation. -/
+axiom translateNextLeaseTokenS_iff
+    (s : VerusTy "S") (k : LockKey) :
+    translateNextLeaseTokenS s k =
+    verusOpaqueCall2
+      (α := Nat)
+      "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_next_lease_token_at."
+      s
+      (translateLockKey_inv k)
+
 /-! ### Step 6 deep — single conjunct demonstration
 
 This section demonstrates that, post-F7, an individual conjunct of
@@ -476,6 +497,44 @@ the domain `Rvn → Prop` representation via `translateGenUsed`. -/
 
 open VerusBridge
 open VerusStandalone
+
+/-- Second conjunct demo: in the Err case, the per-key lease-token
+    counter is unchanged across an `acquire_nonblock` call. Derives
+    from F5+F6+F7's Err-branch counter-forall conjunct (the 1st of 4
+    top-level conjuncts in the postcondition). Like the rvn
+    monotonicity proof, no `sorry` and no `generated_acquire_ensures`. -/
+theorem acquire_err_counter_frame_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_err : verusIsVariant "core!result.Result." "Err"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    ∀ k : LockKey,
+      translateNextLeaseTokenS
+        ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+            storage_v gen_v owner_v now_v opts_v).val.2.1)
+        k =
+      translateNextLeaseTokenS storage_v k := by
+  intro k
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  -- Extract the 1st of 4 conjuncts: the Err-branch contents wrapped
+  -- in `if Err then ... else True`.
+  have h_err_branch := h_call_post.1
+  -- Specialise to the Err case.
+  rw [h_err] at h_err_branch
+  simp at h_err_branch
+  -- h_err_branch is now: <storage equality> ∧ (∀ k, counter equality).
+  have h_counter_forall := h_err_branch.2
+  -- Apply at translateLockKey_inv k.
+  have h_counter_at_k := h_counter_forall (translateLockKey_inv k)
+  -- Rewrite both sides via translateNextLeaseTokenS_iff.
+  rw [translateNextLeaseTokenS_iff, translateNextLeaseTokenS_iff]
+  exact h_counter_at_k
 
 theorem acquire_rvn_monotonicity_via_F5F6
     (storage_v : VerusTy "S")
