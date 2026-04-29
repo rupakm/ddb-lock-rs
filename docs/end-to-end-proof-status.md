@@ -5,7 +5,7 @@
 > Companion to `bridge-plan.md` (which is design / target architecture);
 > this file is current state and outstanding work.
 
-**Last updated:** 2026-04-28 (post F6 emit-lean upgrade — old/new tracking for `&mut` parameters; F5+F6 together close the structural T2 trust-edge gap with semantic faithfulness)
+**Last updated:** 2026-04-29 (post F7 emit-lean upgrade — `UnaryOp::Trigger` handler; F5+F6+F7 together capture full Verus ensures content in the trust-edge axioms)
 
 ---
 
@@ -64,7 +64,7 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
 ### Layer 3 — Generated Lean (`lean-bridge/generated/`)
 - ✅ `GeneratedBridge.lean` — opaque `VerusTy`, prelude helpers, machine-
   local datatype lowerings.
-- ✅ Six emit-lean generator upgrades landed:
+- ✅ Seven emit-lean generator upgrades landed:
   - **F1** noncomputable `Inhabited (VerusTy s)` + classical
     `DecidableEq (VerusTy s)` instances.
   - **F2** `Ghost<T>` / `Tracked<T>` unwrap to inner `T`.
@@ -86,11 +86,22 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
     the Lean syntax is `{ pemit_lean : RetTy × T1_post × … // let
     ⟨r, x_post, y_post, …⟩ := pemit_lean; <postcondition> }`. See §
     "T2 trust edge — formalisation."
-- ✅ F5 + F6 together close the structural T2 trust-edge gap with
-  semantic faithfulness: each Verus-verified function contributes one
-  axiom in Lean whose subtype predicate is the literal Verus
-  postcondition, with `old(x)` faithfully translated as the input
-  argument and `x` (post-state) as a tuple component.
+  - **F7** `UnaryOp::Trigger` handler in `lower_prop_exp` /
+    `lower_bool_term` / `lower_term_exp`. Verus's `forall |k|
+    #[trigger] f(k) == g(k)` SMT-instantiation hint was silently
+    dropping ensures clauses that contained it. Three identical
+    one-liner unwrap handlers fixed it. After F7, all 11 previously-
+    dropped clauses across `ddb-lock-core-verify` lower successfully —
+    `acquire_nonblock`'s axiom expanded 7× (2,484 → 17,654 chars),
+    capturing the full Err-branch storage equality + counter-forall,
+    and the full Ok-branch storage.dom + stored_lock_eq + key/owner/
+    lease_token claims + counter bump + frame clauses.
+- ✅ F5 + F6 + F7 together close the structural T2 trust-edge gap
+  **with semantic faithfulness AND full Verus ensures coverage**:
+  each Verus-verified function contributes one axiom in Lean whose
+  subtype predicate is the *complete* Verus postcondition, with
+  `old(x)` faithfully translated as the input argument and `x`
+  (post-state) as a tuple component.
 - ✅ `GeneratedStandalone.lean` builds cleanly with **zero sorries**
   (validated in isolation since the in-tree `lake build` is blocked by
   the leslie alignment issue; see step 7).
@@ -307,28 +318,22 @@ Detailed write-ups in `findings-for-paper.md`.
    Validated in isolation (in-tree `lake build` blocked by leslie
    alignment). See § "T2 trust edge — formalisation."
 6. 🔄 **Rewire `VerusContracts.lean`** to derive Layer-4 conjuncts
-   via F5+F6 axioms. **Partial progress (commit `e68a2bd`):**
+   via F5+F6+F7 axioms. **Partial progress (commit `e68a2bd`):**
    translation infrastructure axioms landed in `VerusTranslation.lean`
    (`translateRvn_inv`, `translateLockKey_inv`, `translateStorageItems`,
    `translateGenUsed`, plus iff-linkage axioms). These are the
    prerequisites for an `acquire_contract_via_F5F6` theorem.
-   **Not done:** the per-conjunct proof body (~150–250 lines per
-   protocol function), and an **F7 coverage expansion** in
-   emit-lean to capture the full ensures content (currently the F5+F6
-   acquire_nonblock axiom drops 2 of 4 ensures clauses — the Err-branch
-   storage equality + counter-forall, and the Ok-branch storage.dom +
-   stored_lock_eq + lease_token ensures — because `lower_prop_exp`
-   can't handle some construct in those match-bodies).
-   **F7 prep (verus commit `63dd5ed9`):** opt-in diagnostic
-   (`VIR_TO_LEAN_DIAG_DROPPED=1`) now surfaces dropped clauses with
-   their SST top-level shape on stderr. All dropped clauses are
-   `match r {...}` desugarings (`bind Let(tmp%% -> r) ...`). The
-   actual lowerer fixes — per-construct handlers for the failing
-   match-body content — remain future work, since each requires
-   tracing a specific SST pattern through `lower_prop_exp` /
-   `lower_term_exp` / `lower_bool_term`. Without F7's coverage
-   expansion, step 6 deep can only refactor the conjuncts F5+F6
-   currently carries.
+   **F7 unblocked the coverage gap** (verus commit `a6c84b1e`,
+   ddb-lock-rs `008fa32`): the F5+F6+F7 axiom for `acquire_nonblock`
+   now contains the full Verus ensures content — every conjunct that
+   `acquire_contract`'s body asserts is now derivable from the
+   `_call` axiom's `.property`. **Remaining for full step 6 deep:**
+   the per-conjunct proof body in `acquire_contract_via_F5F6`
+   (~150–250 lines: unpacking the F5+F6+F7 `.property`, applying
+   translation projection axioms to each VerusTy-typed sub-claim,
+   discharging the corresponding domain-typed conjunct). Mechanical
+   but voluminous; multi-session work. Same for `heartbeat` and
+   `release` paths.
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s
