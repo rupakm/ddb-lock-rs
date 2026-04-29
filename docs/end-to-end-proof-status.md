@@ -318,22 +318,26 @@ Detailed write-ups in `findings-for-paper.md`.
    Validated in isolation (in-tree `lake build` blocked by leslie
    alignment). See § "T2 trust edge — formalisation."
 6. 🔄 **Rewire `VerusContracts.lean`** to derive Layer-4 conjuncts
-   via F5+F6+F7 axioms. **Partial progress (commit `e68a2bd`):**
-   translation infrastructure axioms landed in `VerusTranslation.lean`
-   (`translateRvn_inv`, `translateLockKey_inv`, `translateStorageItems`,
-   `translateGenUsed`, plus iff-linkage axioms). These are the
-   prerequisites for an `acquire_contract_via_F5F6` theorem.
-   **F7 unblocked the coverage gap** (verus commit `a6c84b1e`,
-   ddb-lock-rs `008fa32`): the F5+F6+F7 axiom for `acquire_nonblock`
-   now contains the full Verus ensures content — every conjunct that
-   `acquire_contract`'s body asserts is now derivable from the
-   `_call` axiom's `.property`. **Remaining for full step 6 deep:**
-   the per-conjunct proof body in `acquire_contract_via_F5F6`
-   (~150–250 lines: unpacking the F5+F6+F7 `.property`, applying
-   translation projection axioms to each VerusTy-typed sub-claim,
-   discharging the corresponding domain-typed conjunct). Mechanical
-   but voluminous; multi-session work. Same for `heartbeat` and
-   `release` paths.
+   via F5+F6+F7 axioms. **Progress this session:**
+   - Translation infrastructure axioms landed (commit `e68a2bd`).
+   - F7 unblocked the coverage gap (verus `a6c84b1e`, ddb-lock-rs
+     `008fa32`): full Verus ensures content now in F5+F6+F7 axioms.
+   - **Single-conjunct proof landed (commit `4a500c7`)**:
+     `acquire_rvn_monotonicity_via_F5F6` proves the rvn-set
+     monotonicity conjunct of `acquire_contract` from the F5+F6+F7
+     `_call` axiom + translation infrastructure, with **no sorry
+     and no `generated_*_ensures`** in the trust edge. `#print axioms`
+     shows precisely `[propext, ..prelude.., <fn>_call,
+     translateGenUsed, translateGenUsed_iff, translateRvn_inv]`.
+     ~10-line proof, demonstrates the technique works.
+   **Remaining for full step 6 deep:** the other ~12 conjuncts of
+   `acquire_contract`'s body, each via similar 5–15 line unpacking +
+   translation chain. Volume work; the technique itself is now
+   proven. Same for `heartbeat` (more complex postcondition) and
+   `release`. Once all three contracts have `_via_F5F6` versions and
+   `RustStep` is rewired to consume them, `generated_*_ensures`
+   axioms can be deleted; the top-theorem axiom closure shifts to
+   F5+F6+F7 + the translation projection axioms.
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s
