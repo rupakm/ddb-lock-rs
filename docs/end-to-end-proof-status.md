@@ -322,20 +322,26 @@ Detailed write-ups in `findings-for-paper.md`.
    - Translation infrastructure axioms landed (commit `e68a2bd`).
    - F7 unblocked the coverage gap (verus `a6c84b1e`, ddb-lock-rs
      `008fa32`): full Verus ensures content now in F5+F6+F7 axioms.
-   - **Single-conjunct proof landed (commit `4a500c7`)**:
-     `acquire_rvn_monotonicity_via_F5F6` proves the rvn-set
-     monotonicity conjunct of `acquire_contract` from the F5+F6+F7
-     `_call` axiom + translation infrastructure, with **no sorry
-     and no `generated_*_ensures`** in the trust edge. `#print axioms`
-     shows precisely `[propext, ..prelude.., <fn>_call,
-     translateGenUsed, translateGenUsed_iff, translateRvn_inv]`.
-     ~10-line proof, demonstrates the technique works.
-   **Remaining for full step 6 deep:** the other ~12 conjuncts of
-   `acquire_contract`'s body, each via similar 5–15 line unpacking +
-   translation chain. Volume work; the technique itself is now
-   proven. Same for `heartbeat` (more complex postcondition) and
-   `release`. Once all three contracts have `_via_F5F6` versions and
-   `RustStep` is rewired to consume them, `generated_*_ensures`
+   - **Three conjunct proofs landed** (commits `4a500c7`, `0a8621c`,
+     `6791952`): `acquire_rvn_monotonicity_via_F5F6` (the top-level
+     subset_of), `acquire_err_counter_frame_via_F5F6` (per-key counter
+     unchanged in Err case), `acquire_err_storage_eq_via_F5F6` (storage
+     map projection unchanged in Err case). Each proves a domain-typed
+     conjunct of `acquire_contract`'s body from the F5+F6+F7 `_call`
+     axiom + translation infrastructure, with **no sorry and no
+     `generated_*_ensures`** in the trust edge. `#print axioms` on
+     each shows precisely `[propext, ..prelude.., <fn>_call,
+     <2–3 translation axioms>]`. ~10-line proofs, mechanical.
+   **Remaining for full step 6 deep:** ~12 Ok-branch conjuncts of
+   `acquire_contract`'s body (item-derived claims like
+   `item.stored.isReleased = false`, `item.stored.key = opts.key`,
+   the lease-token claims, etc.) plus a packaging step for the full
+   `acquire_contract_via_F5F6`. Each Ok-branch conjunct needs a
+   case-split on `r_v` being Ok and then projection through nested
+   conjuncts; the technique is the same as the Err-case proofs but
+   the projection paths are deeper. Same scaling for `heartbeat`
+   and `release`. Once all three contracts have `_via_F5F6` versions
+   and `RustStep` is rewired to consume them, `generated_*_ensures`
    axioms can be deleted; the top-theorem axiom closure shifts to
    F5+F6+F7 + the translation projection axioms.
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
