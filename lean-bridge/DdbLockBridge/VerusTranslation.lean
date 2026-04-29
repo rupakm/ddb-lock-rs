@@ -480,6 +480,29 @@ axiom translateNextLeaseTokenS_iff
       s
       (translateLockKey_inv k)
 
+/-- Aggregate storage projection for the polymorphic storage type
+    `VerusTy "S"` (mirrors `translateStorageItems` for the concrete
+    VerifiedMemStorage instantiation). The domain `StorageMap` is
+    `LockKey → Option StoredLock`. -/
+axiom translateStorageItemsS :
+    VerusTy "S" → StorageMap
+
+/-- Congruence: equality of `ghost_items` results lifts to equality
+    of their domain projections. The reverse direction would require
+    funext + injection, but emit-lean's Err-branch storage equality
+    only ever produces the forward shape. Single-line audit point. -/
+axiom translateStorageItemsS_congr
+    (s1 s2 : VerusTy "S") :
+    verusOpaqueCall1
+      (α := VerusMap (VerusTy "ddb_lock_core_verify::storage::LockKey")
+                      (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
+      "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." s1 =
+    verusOpaqueCall1
+      (α := VerusMap (VerusTy "ddb_lock_core_verify::storage::LockKey")
+                      (VerusTy "ddb_lock_core_verify::storage::StoredLock"))
+      "ddb_lock_core_verify!storage.VerifiedLockStorage.ghost_items." s2 →
+    translateStorageItemsS s1 = translateStorageItemsS s2
+
 /-! ### Step 6 deep — single conjunct demonstration
 
 This section demonstrates that, post-F7, an individual conjunct of
@@ -497,6 +520,35 @@ the domain `Rvn → Prop` representation via `translateGenUsed`. -/
 
 open VerusBridge
 open VerusStandalone
+
+/-- Third conjunct demo: in the Err case, the storage map (the
+    `StorageMap` projection of `VerifiedLockStorage::ghost_items()`)
+    is unchanged across an `acquire_nonblock` call. Derives from
+    F5+F6+F7's Err-branch storage-equality conjunct (the 1st part
+    of the 1st of 4 top-level conjuncts in the postcondition). -/
+theorem acquire_err_storage_eq_via_F5F6
+    (storage_v : VerusTy "S")
+    (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
+    (owner_v : VerusTy "alloc::string::String")
+    (now_v : VerusTy "std::time::Instant")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::acquire::AcquireOptions")
+    (h_err : verusIsVariant "core!result.Result." "Err"
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.1) = true) :
+    translateStorageItemsS
+      ((ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+          storage_v gen_v owner_v now_v opts_v).val.2.1) =
+    translateStorageItemsS storage_v := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_acquire_acquire_nonblock_call
+        storage_v gen_v owner_v now_v opts_v).property
+  -- Same conjunct as the previous demo (1st of 4) but project the
+  -- storage equality (the .1 sub-conjunct, before the counter forall).
+  have h_err_branch := h_call_post.1
+  rw [h_err] at h_err_branch
+  simp at h_err_branch
+  have h_storage_eq := h_err_branch.1
+  exact translateStorageItemsS_congr _ _ h_storage_eq
 
 /-- Second conjunct demo: in the Err case, the per-key lease-token
     counter is unchanged across an `acquire_nonblock` call. Derives
