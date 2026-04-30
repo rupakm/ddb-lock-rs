@@ -210,7 +210,7 @@ proof obligation made the gap visible.
 - **~21 structural opaque-type axioms** at the Lean layer (includes the
   new `StoredLock.leaseToken` field projection — the Lean-side mirror
   of the Verus ghost counter stamp). Phase 3+ may replace them with
-  concrete imports from `lean-bridge/generated/`. See
+  concrete imports from `proofs/generated/`. See
   `docs/axiom-inventory.md` for a categorized breakdown.
 - **Total axiom count** at the top theorem (`#print axioms
   ddb_lock_rs_writes_serialized_at`): **23** (down from 24 after the
@@ -250,7 +250,7 @@ Total: 18 Verus VCs verified, 0 errors; 0 sorries in `DdbLockBridge`;
 - Protocol source: `crates/ddb-lock-core/src/protocol/{acquire,heartbeat,release}.rs`
 - E1 site: `crates/ddb-lock-core/src/protocol/heartbeat.rs:27` with comment at lines 22-26
 - Verus verify crate: `crates/ddb-lock-core-verify/src/` (storage, protocol/, mem_impl, dynamodb_impl, rvn, clock, real_types)
-- Lean refinement: `lean-bridge/DdbLockBridge/{VerusContracts,SimRel,Refinement}.lean`
-- Generated Lean: `lean-bridge/generated/{GeneratedBridge,GeneratedStandalone,GeneratedVCs,GeneratedLeslieBridge}.lean`
+- Lean refinement: `proofs/DdbLockBridge/{VerusContracts,SimRel,Refinement}.lean`
+- Generated Lean: `proofs/generated/{GeneratedBridge,GeneratedStandalone,GeneratedVCs,GeneratedLeslieBridge}.lean`
 - Bridge plan: `docs/bridge-plan.md` (especially §5 tiers, §6 refinement outline, §12 D3 Phase 2/3 status)
 - Previous research: `docs/verus-phase-1.5b-plan.md` (Verus idioms for non-Copy types)

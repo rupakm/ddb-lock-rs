@@ -16,7 +16,7 @@ a specific construct on the Verus/generated side:
   `translateLockItem`, `translateLockKey`, ...) — witness that our
   domain-typed opaque values are shadows of the `VerusTy "…"` opaque
   types emitted by the Verus→Lean bridge in
-  `lean-bridge/generated/GeneratedStandalone.lean`.
+  `proofs/generated/GeneratedStandalone.lean`.
 * **Projection commutation axioms** (`translate_StoredLock_key`, ...)
   — witness that each domain-side field projection equals the
   corresponding `verusField` application composed with the
@@ -185,7 +185,7 @@ domain-typed `acquire_contract` / `heartbeat_contract` /
 They were **deleted** when the `_via_F5F6` packaging theorems
 landed (this section in step 6 deep). The trust edge to the
 Verus→Lean bridge is now the per-function `<fn>_call` axioms in
-`lean-bridge/generated/GeneratedStandalone.lean`, plus the
+`proofs/generated/GeneratedStandalone.lean`, plus the
 audit-edge inventory below; the universal-form domain
 contracts are re-exported in the namespace block at the end of
 this file as 1-line corollaries of the `_via_F5F6` packagings.

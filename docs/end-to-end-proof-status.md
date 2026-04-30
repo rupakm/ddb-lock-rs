@@ -26,7 +26,7 @@ to end with two named trust edges (see § Trust edges).
   Verus contracts (ddb-lock-core-verify)  ─┐
        │  (verus -V emit-lean=…)           │ T2 = T(Verus ↔ generated Lean)
        ▼                                 ─┘
-  Generated Lean (lean-bridge/generated/)
+  Generated Lean (proofs/generated/)
        │  (VerusTranslation, per-conjunct refinement)
        ▼
   Domain-typed Lean contracts (DdbLockBridge.VerusContracts)
@@ -35,7 +35,7 @@ to end with two named trust edges (see § Trust edges).
   Leslie MsgLeaseLock (abstract spec) — safety theorem proven once, transferred
 ```
 
-Layers 3–5 live in `lean-bridge/`. Layer 5's safety theorem is project-
+Layers 3–5 live in `proofs/`. Layer 5's safety theorem is project-
 external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
 
 ---
@@ -61,7 +61,7 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
   `VerifiedDynamoDbStorage` is `external_body` (intentional trust edge,
   see T2).
 
-### Layer 3 — Generated Lean (`lean-bridge/generated/`)
+### Layer 3 — Generated Lean (`proofs/generated/`)
 - ✅ `GeneratedBridge.lean` — opaque `VerusTy`, prelude helpers, machine-
   local datatype lowerings.
 - ✅ Seven emit-lean generator upgrades landed:
@@ -120,7 +120,7 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
   to remove the remaining hand-transcribed axioms requires
   Layer 3's sorries to be discharged first.
 - ⏳ ~21 residual structural opaque-type axioms (categorised in
-  `axiom-inventory.md`); some can be replaced with `lean-bridge/generated/`
+  `axiom-inventory.md`); some can be replaced with `proofs/generated/`
   imports once Layer 3 is fully proved.
 
 ### Layer 5 — Refinement to MsgLeaseLock
@@ -142,7 +142,7 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
   `randomized-leslie` (unrelated work), so ddb-lock-rs's
   `require leslie from ".." / ".." / "leslie"` doesn't see
   `MsgLeaseLock` right now. End-to-end `lake build` of
-  `lean-bridge/DdbLockBridge` is currently broken at the import edge
+  `proofs/DdbLockBridge` is currently broken at the import edge
   even though both sides are individually correct. Resolution options:
   switch main leslie, add a worktree, or merge. Tracked below.
 - 🔍 Async revisit (per memory `async_leaselock_todo.md`): three
@@ -164,7 +164,7 @@ Total axioms at top theorem: **23** (per `axiom-inventory.md`,
 2026-04-19 multi-key lift). Zero refinement-layer bridge axioms; the
 remaining ~21 are structural opaque-type axioms. The T2 axioms (one
 per Verus exec/proof function, ~29 today) live in
-`lean-bridge/generated/GeneratedStandalone.lean` and are *not* counted
+`proofs/generated/GeneratedStandalone.lean` and are *not* counted
 toward the top-theorem total until Layer 4 imports them transitively;
 once Layer 4's per-conjunct axioms are rewired to derive from these
 (step 6), the inventory will need a refresh.
@@ -225,7 +225,7 @@ parametric form is exactly the T1+T2 boundary.
 correspondence between what `cargo verus verify` accepted and what is
 asserted in Lean.
 
-**Where it lives.** `lean-bridge/generated/GeneratedStandalone.lean`,
+**Where it lives.** `proofs/generated/GeneratedStandalone.lean`,
 namespace `VerusStandalone`. One Lean `axiom` per Verus exec or proof
 function, named `<fn>_call`. Today: 29 axioms (one per verified
 function with a non-trivial `ensures`).
@@ -812,7 +812,7 @@ chain Rust → Verus → generated Lean → domain Lean → Leslie's
 |------|---------|-------|
 | Rust tests | `cargo test --workspace` | `ddb-lock-rs/` |
 | Verus verify | `cargo verus verify -p ddb-lock-core-verify` | `ddb-lock-rs/` |
-| Re-emit Lean | `cargo verus verify -p ddb-lock-core-verify -- -V emit-lean=lean-bridge/generated` | `ddb-lock-rs/` |
-| Lean build | `lake build` | `ddb-lock-rs/lean-bridge/` |
+| Re-emit Lean | `cargo verus verify -p ddb-lock-core-verify -- -V emit-lean=proofs/generated` | `ddb-lock-rs/` |
+| Lean build | `lake build` | `ddb-lock-rs/proofs/` |
 | Leslie build | `lake build Leslie.Examples.MsgLeaseLock` | `leslie/` |
 | Top axiom check | `#print axioms ddb_lock_rs_writes_serialized_at` | inside any `DdbLockBridge` file |

@@ -23,7 +23,7 @@ Out of scope: discharging the `:= by sorry` bodies mechanically. That's stretch 
 | File | Action |
 | --- | --- |
 | `/Users/rupak/Code/tla/verus/source/vir_to_lean/src/lib.rs` | Edit: three localized changes (F1 ~3582, F2 ~5926, F3 ~3279) |
-| `/Users/rupak/Code/tla/ddb-lock-rs/lean-bridge/generated/*` | Regenerate via `cargo verus verify … -V emit-lean=…` |
+| `/Users/rupak/Code/tla/ddb-lock-rs/proofs/generated/*` | Regenerate via `cargo verus verify … -V emit-lean=…` |
 
 No new files.
 
@@ -111,7 +111,7 @@ let lean_name = sanitize_lean_ident(
 ### Task 4: Downstream validation
 
 **Files:**
-- Regenerate: `/Users/rupak/Code/tla/ddb-lock-rs/lean-bridge/generated/`
+- Regenerate: `/Users/rupak/Code/tla/ddb-lock-rs/proofs/generated/`
 
 - [ ] **Step 1: Run full regeneration:**
 
@@ -119,7 +119,7 @@ let lean_name = sanitize_lean_ident(
 cd /Users/rupak/Code/tla/ddb-lock-rs
 PATH=/Users/rupak/Code/tla/verus/source/target-verus/release:$PATH \
   cargo verus verify -p ddb-lock-core-verify -- \
-    -V emit-lean=$(pwd)/lean-bridge/generated
+    -V emit-lean=$(pwd)/proofs/generated
 ```
 
 Expected: `18 verified, 0 errors` unchanged.
@@ -127,7 +127,7 @@ Expected: `18 verified, 0 errors` unchanged.
 - [ ] **Step 2: Build the bridge Lean library:**
 
 ```bash
-cd /Users/rupak/Code/tla/ddb-lock-rs/lean-bridge
+cd /Users/rupak/Code/tla/ddb-lock-rs/proofs
 lake build
 ```
 
@@ -197,9 +197,9 @@ Landed in the same session after F1–F3 surfaced the issue.
 
 * `source/vir/src/sst_util.rs`: `subst_exp` publicised (1 word change).
 * `source/vir_to_lean/src/lib.rs`: edited (F1/F2/F3/F4; uncommitted alongside ~420 lines of pre-existing prior-session work).
-* `lean-bridge/generated/GeneratedBridge.lean`: regenerated with `noncomputable instance verusTyInhabited` / `verusTyDecidableEq`. Compiles cleanly.
-* `lean-bridge/generated/GeneratedStandalone.lean`: regenerated; 0 `Ghost<`, 0 duplicate names, 0 `VerusTy "A"`. **Compiles cleanly** with only `sorry` warnings.
-* `lean-bridge/generated/GeneratedVCs.lean`: regenerated (naming already qualified).
-* `lean-bridge/lakefile.lean`: `VerusGenerated` lib now has `roots := #[\`GeneratedBridge, \`GeneratedStandalone]`.
+* `proofs/generated/GeneratedBridge.lean`: regenerated with `noncomputable instance verusTyInhabited` / `verusTyDecidableEq`. Compiles cleanly.
+* `proofs/generated/GeneratedStandalone.lean`: regenerated; 0 `Ghost<`, 0 duplicate names, 0 `VerusTy "A"`. **Compiles cleanly** with only `sorry` warnings.
+* `proofs/generated/GeneratedVCs.lean`: regenerated (naming already qualified).
+* `proofs/lakefile.lean`: `VerusGenerated` lib now has `roots := #[\`GeneratedBridge, \`GeneratedStandalone]`.
 
 Stretch goal 7's hard blockers (typeclass story, Ghost wrapping, name collisions, quantifier-type substitution) are all closed. The remaining stretch-goal-7 work is mechanical discharge of the `:= by sorry` bodies themselves — orthogonal to the generator and tractable via `decide` / `simp [spec_fn_defs]` / `unfold + rfl` cascades.

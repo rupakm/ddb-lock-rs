@@ -260,7 +260,7 @@ If AWS changes these semantics — a hypothetical future change — the safety p
 
 ## 5. The Lean refinement
 
-We wrote a Lean 4 refinement proof transferring `MsgLeaseLock`'s `msg_writes_serialized` safety theorem to any trace over the Rust protocol-layer API. The proof is in the `lean-bridge/DdbLockBridge/` Lake package.
+We wrote a Lean 4 refinement proof transferring `MsgLeaseLock`'s `msg_writes_serialized` safety theorem to any trace over the Rust protocol-layer API. The proof is in the `proofs/DdbLockBridge/` Lake package.
 
 ### 5.1 The simulation relation
 
@@ -378,7 +378,7 @@ Approximate wall-clock effort (single engineer):
 
 Verification discharge time:
 - `cargo verus verify -p ddb-lock-core-verify`: ~60 seconds cold (dominated by dependency compilation), ~2 seconds warm.
-- `cd lean-bridge && lake build`: ~3 minutes cold, ~15 seconds warm.
+- `cd proofs && lake build`: ~3 minutes cold, ~15 seconds warm.
 
 Runtime overhead of verification artifacts on production:
 - **Zero.** The production build does not include any verifier dependencies.
@@ -473,7 +473,7 @@ cargo build                                    # production
 cargo test --workspace                         # 48 tests
 export PATH="$VERUS_REPO/source/target-verus/release:$PATH"
 cargo verus verify -p ddb-lock-core-verify     # 18 verified, 0 errors
-cd lean-bridge && lake build                   # 0 sorries in DdbLockBridge
+cd proofs && lake build                   # 0 sorries in DdbLockBridge
 lake env lean DdbLockBridge/SoundnessCheck.lean  # expected to fail
 ```
 

@@ -3,7 +3,7 @@
 **Generated**: §12 D3.5 Flavor A landing, 2026-04-20 (superseding the
 multi-key lift snapshot below).
 **Source**: `#print axioms DdbLockBridge.Refinement.ddb_lock_rs_writes_serialized_at`
-run in `/Users/rupak/Code/tla/ddb-lock-rs/lean-bridge/`.
+run in `/Users/rupak/Code/tla/ddb-lock-rs/proofs/`.
 
 The top safety-transfer theorem depends on exactly **23 axioms**
 after Flavor A (unchanged in count from the multi-key lift, since
@@ -19,7 +19,7 @@ that used to live as monolithic hand-axioms in `VerusContracts.lean`
 are now **theorems** in `DdbLockBridge.VerusTranslation`, each
 derived from exactly one `generated_*_ensures` axiom labeled as
 the translation-layer trust edge to the Verus-emitted Lean bridge
-(`lean-bridge/generated/GeneratedStandalone.lean`). See §
+(`proofs/generated/GeneratedStandalone.lean`). See §
 ["Trust-edge map after Flavor A"](#trust-edge-map-after-flavor-a)
 below.
 
@@ -170,7 +170,7 @@ on. Trusted.
 
 ## Opaque Rust-side value types (7)
 
-Source: `lean-bridge/DdbLockBridge/VerusContracts.lean`, lines 39–49.
+Source: `proofs/DdbLockBridge/VerusContracts.lean`, lines 39–49.
 
 | Name | Role | Underlying Rust |
 |---|---|---|
@@ -184,7 +184,7 @@ Source: `lean-bridge/DdbLockBridge/VerusContracts.lean`, lines 39–49.
 
 **Paper interpretation.** These are the choice to model Rust struct
 types as abstract at the Lean refinement layer. Replacing them with
-concrete imports from `lean-bridge/generated/GeneratedBridge.lean`'s
+concrete imports from `proofs/generated/GeneratedBridge.lean`'s
 `VerusTy "..."` wrappers is a Phase 3+ item (see bridge-plan §12 D3
 stretch goal 4). The Verus-emitted types live in a different
 parameterization (`VerusTy` wrappers) that would require non-trivial
@@ -195,7 +195,7 @@ list) — grouped with the 4 "opaque options" below.
 
 ## Field projections on opaque types (9)
 
-Source: `lean-bridge/DdbLockBridge/VerusContracts.lean`, lines 68–78.
+Source: `proofs/DdbLockBridge/VerusContracts.lean`, lines 68–78.
 
 | Name | Type | Spec-level fact |
 |---|---|---|
@@ -252,7 +252,7 @@ was also eliminated in Phase 3 D (subsumed by `ownerToFinN`).
 
 ## Bridge invariants (0 after E1 + Fix 2 landing)
 
-Source: `lean-bridge/DdbLockBridge/Refinement.lean` (block starting at
+Source: `proofs/DdbLockBridge/Refinement.lean` (block starting at
 "Cross-layer refinement invariants").
 
 ### `heartbeat_bridge_inv_residual` — ELIMINATED
@@ -279,7 +279,7 @@ All three historic conjuncts have been grounded:
   release Ok-case vacuous via `rustHolder rPost = none`).
 
 With all three grounded, the axiom was deleted. See
-`lean-bridge/DdbLockBridge/Refinement.lean`'s "heartbeat_bridge_inv_residual
+`proofs/DdbLockBridge/Refinement.lean`'s "heartbeat_bridge_inv_residual
 — ELIMINATED" comment block for the rationale.
 
 ### `rvn_fresh_matches_nextToken` — ELIMINATED in Phase 3 D

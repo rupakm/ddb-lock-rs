@@ -86,7 +86,7 @@ This is the biggest scaling risk. To be precise about where the risk lives, the 
 
 **Step 1 (deterministic).** `verus -V emit-lean=DIR` is a mechanical tool that emits, for every verified Verus exec-function contract, a Lean theorem stub with `:= by sorry`. The stub's body is the ensures clause translated into Lean syntax: field accesses go through `verusField`, match arms through `verusIsVariant`, storage maps through `VerusMap`. Every conjunct in the Verus source is faithfully present. This step is not a risk — it is deterministic compilation.
 
-**Step 2 (currently manual).** The refinement proof consumes a different file, `lean-bridge/DdbLockBridge/VerusContracts.lean`, containing axioms we hand-wrote. These axioms restate the ensures in the shape of our domain types (`StoredLock : Type` with projection axioms, inductive `AcquireResult`, native `Map`/`Set`) rather than Verus's opaque-wrapper shape (`VerusTy "…"` with `verusField` helpers). The refinement proof's simulation relation and per-call obligations depend on the hand-written shape, not the generated shape.
+**Step 2 (currently manual).** The refinement proof consumes a different file, `proofs/DdbLockBridge/VerusContracts.lean`, containing axioms we hand-wrote. These axioms restate the ensures in the shape of our domain types (`StoredLock : Type` with projection axioms, inductive `AcquireResult`, native `Map`/`Set`) rather than Verus's opaque-wrapper shape (`VerusTy "…"` with `verusField` helpers). The refinement proof's simulation relation and per-call obligations depend on the hand-written shape, not the generated shape.
 
 The risk lives at step 2:
 - A missing conjunct in the hand-axiom is a silent weakening of what Verus actually proved.
