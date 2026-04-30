@@ -158,6 +158,7 @@ external (in `leslie/Leslie/Examples/MsgLeaseLock.lean`).
 | **T1** | Rust impl ↔ Verus mirror crate | Structural similarity, code review; long-term: run Verus directly on the Rust source | Informal, intentional |
 | **T2** | Verus VCs ↔ generated Lean | Formalised as the per-function `<fn>_call` axioms in `GeneratedStandalone.lean` (§ "T2 trust edge — formalisation") | Closed structurally (F5); content trust remains |
 | **T3** | `DynamoDbStorage` adapter | Axiomatised against DynamoDB's conditional-write API docs; single audit point at `ddb-lock-core-verify/src/dynamodb_impl.rs` | Documented in paper; not closable without an AWS spec |
+| **T4** | Owner ↔ principal-index conversion (`ownerToFinN`) | Axiomatised at the SimRel layer; depends on the (unbounded) owner space injecting into `Fin n` for some n | Phase 3 should ground in a registered-principal table |
 
 Total axioms at top theorem: **23** (per `axiom-inventory.md`,
 2026-04-19 multi-key lift). Zero refinement-layer bridge axioms; the
@@ -167,6 +168,54 @@ per Verus exec/proof function, ~29 today) live in
 toward the top-theorem total until Layer 4 imports them transitively;
 once Layer 4's per-conjunct axioms are rewired to derive from these
 (step 6), the inventory will need a refresh.
+
+### Top theorem is *conditional* refinement, not unconditional safety
+
+The top theorem `ddb_lock_rs_writes_serialized_at` has the
+following shape (paraphrased): **given a `Star RustStep rInit
+rFinal` trace** with `SimRelV2 rInit mInit`, there exists a
+Leslie trace from `mInit` ending in some `mFinal` with
+`SimRelV2 rFinal mFinal` and `mFinal.journal` sorted by
+`entry_lt`.
+
+`RustStep` is a parametric inductive transition relation: each
+constructor (`.acquire`, `.heartbeat`, `.release`) takes the
+corresponding contract body as a hypothesis (`hContract`). The
+Lean side does NOT prove that real Rust executions produce
+post-states satisfying `hContract`; it proves the conditional
+refinement, given `hContract` is supplied.
+
+`RustStep` is never **constructed** anywhere in the in-tree
+codebase — only consumed (in the per-step refinement obligations
+that destructure `hContract`). The construction step — "real Rust
+trace → `Star RustStep`" — is implicit and lives at the **T1+T2
+trust edge**:
+
+* T1: Rust ↔ Verus mirror crate semantic equivalence.
+* T2: Verus VCs ↔ generated Lean (`<fn>_call` axioms encode that
+  Verus+Z3 has discharged each function's contract).
+
+To turn this into an unconditional "Rust client is safe" claim,
+a downstream consumer must either:
+
+1. Assemble a `Star RustStep` from a real execution log, supplying
+   `hContract` for each step from the corresponding Verus call's
+   `_via_F5F6` packaging at that call site, OR
+2. Wrap each Rust function call in a verified bridge layer that
+   constructs the corresponding `RustStep` constructor with the
+   contract body filled in.
+
+Neither construction lives in this codebase. The `_via_F5F6`
+packaging theorems exist precisely so that, given a Verus-emitted
+call's VerusTy inputs/outputs, the contract body is producible in
+1-2 lines.
+
+**Audit summary**: the proof is sound and the safety property
+(journal sorted by `entry_lt`) genuinely transfers from the
+Leslie abstract spec down through the simulation relation to
+arbitrary Rust traces — *modulo* the trust edges T1, T2, T3, T4.
+The "vacuity gap" between "Rust is safe" and the top theorem's
+parametric form is exactly the T1+T2 boundary.
 
 ---
 

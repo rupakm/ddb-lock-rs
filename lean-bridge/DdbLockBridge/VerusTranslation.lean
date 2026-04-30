@@ -937,15 +937,28 @@ theorem acquire_ok_items_dom_via_F5F6
 /-! ### Step 6 deep — audit-edge axioms for the packaging theorem
 
 The remaining three conjuncts of `acquire_contract`'s body are
-**not** directly projectable from F5+F6+F7's emitted ensures. Two
-arise from a `requires` clause (which F5+F6+F7's ensures-only
-postcondition does not surface), one is a structural claim about
-storage maps that would require `StoredLock` extensionality plus a
-storage-index-some-iff axiom to derive mechanically. We instead
-expose them as **audit-edge axioms**: each is a single-claim trust
-edge whose audit point is a concrete location in
-`crates/ddb-lock-core-verify/src/`.
--/
+**not** directly projectable from F5+F6+F7's emitted ensures.
+Three categories of mismatch (each handled by an audit-edge):
+
+1. **Body-derivable facts not surfaced in ensures.** The
+   `pre.items[key] = none ∨ has-released-entry` disjunction
+   follows from `acquire_nonblock`'s function body (the only Ok
+   match arms) but isn't stated in the emitted ensures. (Note:
+   `acquire_nonblock` has no `requires` clause; this is a body-
+   derived fact, not a precondition lift.)
+2. **Structural facts requiring extensionality.** The
+   `post.items[key] = some item.stored` claim is the conjunction
+   of dom-membership (A1) plus per-field equalities (A_block) plus
+   `StoredLock` extensionality. A_block + A1 are in the F5+F6
+   ensures; the extensionality step would require an additional
+   bridge lemma to derive in-Lean.
+3. **Frame clauses not surfaced.** The top-level items frame
+   (`∀ k ≠ opts.key → post.items k = pre.items k`) holds from the
+   function body's structure (only one key is mutated) but isn't
+   in the emitted ensures.
+
+Each audit-edge is a single-claim trust edge whose audit point is a
+concrete location in `crates/ddb-lock-core-verify/src/`. -/
 
 /-- Audit-edge for Ok-branch conjunct 2: the post-call storage map
     looks up `item.stored.key` to exactly `some item.stored`. Bridges
@@ -981,9 +994,19 @@ axiom acquire_audit_items_at_key_via_F5F6
 
 /-- Audit-edge for Ok-branch conjunct 9: the pre-call storage map at
     `item.stored.key` either has no entry or has a released entry.
-    Lifted from Verus's `requires` clause for `acquire_nonblock`.
+
     Audit point: `crates/ddb-lock-core-verify/src/protocol/acquire.rs`
-    requires block. -/
+    function body, the match arms returning `Ok(_)` (lines roughly
+    100-150 of `acquire_nonblock`). The body has only two `Ok` paths:
+    * `Ok(None)` ⇒ `put_if_absent` (so pre-state map at key = none).
+    * `Ok(Some(existing)) if existing.is_released` ⇒ `update_if`
+      (so pre-state map at key = some entry with `is_released = true`).
+
+    `acquire_nonblock` has no `requires` clause (its `_call` axiom
+    has no `h_req_0` parameter); the disjunction is body-derivable
+    rather than precondition-derivable. The audit-edge form exists
+    because emit-lean's emitted ensures don't currently surface this
+    body-derived fact. -/
 axiom acquire_audit_pre_items_disjunction_via_F5F6
     (storage_v : VerusTy "S")
     (gen_v : VerusTy "ddb_lock_core_verify::rvn::RvnGen")
@@ -1812,11 +1835,12 @@ axiom verusIsVariant_ReleaseResult_not_Ok_is_Err
     (h_not_ok : ¬ verusIsVariant "core!result.Result." "Ok" r = true) :
     verusIsVariant "core!result.Result." "Err" r = true
 
-/-- Audit-edge: when an `Ok` result is held, the inner Bool is
-    either `true` or `false`. Audit point: emit-lean's encoding of
-    `bool` (no third value). -/
-axiom verusBool_em
-    (b : Bool) : b = true ∨ b = false
+/-- Bool excluded middle. Was previously declared as an audit-edge
+    axiom; replaced with a theorem since `cases b` discharges it
+    in two trivial cases. Kept under the `verusBool_em` name so
+    callers don't break. -/
+theorem verusBool_em
+    (b : Bool) : b = true ∨ b = false := by cases b <;> simp
 
 /-- Packaging theorem: derives `release_contract` over domain
     values from F5+F6 + translation axioms + 4 audit-edges.
