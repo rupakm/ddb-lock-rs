@@ -37,7 +37,10 @@ Plan §6, "Obligation 1":
 >   recvAcquireResp O item.rvn`, with `SimRel_v2 r' m'`.
 > - If `result = Err(_)`: `r = r'`; Leslie stutters.
 
-Consumes the `acquire_contract` axiom.
+Consumes a contract-body hypothesis. Post step-6-deep this is
+sourced from `VerusTranslation.acquire_contract_via_F5F6` at a
+specific F5+F6+F7 call site (the universal `acquire_contract`
+hand-axiom is gone).
 
 The Leslie trace is the transitive closure of the per-action transition
 relation `(msgLeaseSpec n).toSpec.next`; Leslie's proof infrastructure
@@ -838,7 +841,9 @@ inductive RustStep : RustState → RustState → Prop where
       (pre post : RustState) (owner : OwnerName) (now : Instant)
       (opts : AcquireOptions) (r : AcquireResult)
       -- Contract body: the conjunction of ensures clauses for `acquire_nonblock`.
-      -- See `VerusContracts.acquire_contract` for the source mapping.
+      -- Source mapping: `VerusTranslation.acquire_contract_via_F5F6`
+      -- (post step-6-deep). Body matches the Verus-emitted ensures of
+      -- `acquire_nonblock` translated through per-projection axioms.
       --
       -- Multi-key lift (2026-04-19): the `hKeyPrim` parameter is gone;
       -- acquires on any key are modelled. The target key is exposed via
@@ -873,7 +878,8 @@ inductive RustStep : RustState → RustState → Prop where
       (now : Instant)
       (opts : Option (Option (List Nat)))
       (r : HeartbeatResult)
-      -- Contract body from `VerusContracts.heartbeat_contract`.
+      -- Contract body sourced from
+      -- `VerusTranslation.heartbeat_contract_via_F5F6` (post step-6-deep).
       (hContract :
         (match r with
           | .err =>
@@ -914,7 +920,8 @@ inductive RustStep : RustState → RustState → Prop where
       (lock : LockItem)
       (opts : ReleaseOptions)
       (r : ReleaseResult)
-      -- Contract body from `VerusContracts.release_contract`.
+      -- Contract body sourced from
+      -- `VerusTranslation.release_contract_via_F5F6` (post step-6-deep).
       (hContract :
         (match r with
           | .err => post.items = pre.items

@@ -171,14 +171,17 @@ axiom AcquireOptions.leaseDuration : AcquireOptions → Nat  -- opaque stand-in
 
 /-! ### `acquire_contract`
 
-Post-Flavor A (§12 D3.5): formerly a monolithic hand-`axiom`, now a
-`theorem` defined in `DdbLockBridge.VerusTranslation` as a direct
-consequence of the generated-side axiom `generated_acquire_ensures`.
-Re-exported via the shared namespace `DdbLockBridge.VerusContracts`.
+Post step-6-deep (§12 D3.5 + step-6-deep rewire): the universal-form
+`acquire_contract` hand-axiom and its `generated_acquire_ensures`
+trust-edge axiom are both **deleted**. The contract body now lives
+in `VerusTranslation.acquire_contract_via_F5F6` as an existential-
+form theorem keyed by F5+F6+F7 call inputs, with trust closure
+F5+F6+F7 `_call` axiom + per-projection translation axioms + a
+small audit-edge inventory.
 
-See `VerusTranslation.lean` for the theorem body. The generated-side
-axiom mirrors `VerusStandalone.acquire_nonblock` at
-`lean-bridge/generated/GeneratedStandalone.lean:155`.
+See `VerusTranslation.lean` for `acquire_contract_via_F5F6`. The
+F7 `_call` axiom mirrors `VerusStandalone.acquire_nonblock` at
+`lean-bridge/generated/GeneratedStandalone.lean:548`.
 
 Source mapping (unchanged from the pre-Flavor-A axiom):
 `crates/ddb-lock-core-verify/src/protocol/acquire.rs:89-153` (ensures
@@ -209,14 +212,15 @@ inductive HeartbeatResult
 
 /-! ### `heartbeat_contract`
 
-Post-Flavor A (§12 D3.5): formerly a monolithic hand-`axiom`, now a
-`theorem` defined in `DdbLockBridge.VerusTranslation` as a direct
-consequence of the generated-side axiom `generated_heartbeat_ensures`.
-Re-exported via the shared namespace `DdbLockBridge.VerusContracts`.
+Post step-6-deep: the universal-form `heartbeat_contract` hand-axiom
+and its `generated_heartbeat_ensures` trust-edge axiom are both
+**deleted**. The contract body now lives in
+`VerusTranslation.heartbeat_contract_via_F5F6` as an existential-
+form theorem keyed by F5+F6 call inputs (with `h_req_0` threaded
+via `lock_hold_h_req_0_type`), with trust closure F5+F6 `_call`
+axiom + per-projection translation axioms + 6 audit-edges.
 
-See `VerusTranslation.lean` for the theorem body. The generated-side
-axiom mirrors `VerusStandalone.heartbeat` at
-`lean-bridge/generated/GeneratedStandalone.lean:137`.
+See `VerusTranslation.lean` for `heartbeat_contract_via_F5F6`.
 
 Source mapping (unchanged from the pre-Flavor-A axiom):
 `crates/ddb-lock-core-verify/src/protocol/heartbeat.rs:42-123` (ensures
@@ -259,17 +263,16 @@ axiom ReleaseOptions.bestEffort : ReleaseOptions → Bool
 
 /-! ### `release_contract`
 
-Post-Flavor A (§12 D3.5): this was formerly a monolithic hand-`axiom`.
-It is now a **theorem** defined in `DdbLockBridge.VerusTranslation`
-as a direct consequence of the generated-side axiom
-`generated_release_ensures`. The declaration is re-exported there
-via the shared namespace `DdbLockBridge.VerusContracts`; consumers
-unaware of the refactor see the same qualified name
-`DdbLockBridge.VerusContracts.release_contract`.
+Post step-6-deep: the universal-form `release_contract` hand-axiom
+and its `generated_release_ensures` trust-edge axiom are both
+**deleted**. The contract body now lives in
+`VerusTranslation.release_contract_via_F5F6` as an existential-
+form theorem keyed by F5+F6 call inputs (sharing
+`lock_hold_h_req_0_type` with heartbeat), with trust closure F5+F6
+`_call` axiom + per-projection translation axioms + 4 audit-edges
++ Bool excluded-middle audit.
 
-See `VerusTranslation.lean` for the actual theorem body and its
-trust-edge mapping into `lean-bridge/generated/GeneratedStandalone.lean`
-(`theorem release := by sorry` at line 124).
+See `VerusTranslation.lean` for `release_contract_via_F5F6`.
 
 Source mapping (unchanged from the pre-Flavor-A axiom):
 `crates/ddb-lock-core-verify/src/protocol/release.rs:36-101` (ensures
