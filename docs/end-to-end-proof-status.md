@@ -283,6 +283,195 @@ named trust edge for that specific Verus function.
 
 ---
 
+## Generalizing to the next protocol
+
+This section is a "lessons learned" lens on the chain: for a *next*
+protocol (e.g., a different distributed primitive — a transactional
+queue, a counter, a leader-election service — verified the same way
+through Verus and bridged to Lean), which steps reuse the existing
+infrastructure verbatim, which adapt by template, and which require
+fresh creative work.
+
+### Reuses verbatim — no per-protocol work
+
+These are framework-level and don't change between protocols:
+
+* **The five-layer chain** (Rust → Verus → generated Lean → domain
+  Lean → abstract spec). Architecture is protocol-independent.
+* **emit-lean toolchain.** `cargo verus verify -V emit-lean=…`
+  pipeline produces `GeneratedBridge.lean` (the `VerusTy` opaque-
+  type machinery, `verusField` / `verusOpaqueCall*` /
+  `verusIsVariant` / `verusSetContains` etc.) and per-function
+  `<fn>_call` axioms in `GeneratedStandalone.lean`. The new
+  protocol's `cargo verus verify -V emit-lean=…` invocation
+  produces the same shape with no manual intervention.
+* **F5 trust-edge reformulation pattern.** Per Verus function:
+  `axiom <fn>_call (…inputs…) (h_req_0 : …) : { r // P r }` plus
+  a discharged `theorem <fn> := by rw [h_call]; exact (...).property`.
+  Identical structure for any verified function with pre/post
+  conditions. Already templated in emit-lean's backend.
+* **Audit-edge framework.** Each non-derivable claim becomes a
+  single-line axiom whose docstring names a concrete
+  `crates/<verify-crate>/src/…` audit point. The framework itself
+  generalizes; the *contents* are protocol-specific (next subsection).
+* **Trust-edge accounting (T1 / T2 / T3 structure).** T1 (Rust ↔
+  Verus mirror) is structural and the same shape for any port. T2
+  (Verus ↔ generated Lean) is closed structurally by F5 the same
+  way for any function. T3 (external-service adapter) is whatever
+  external API the new protocol talks to.
+* **`#print axioms` for trust auditing.** Reads back the kernel's
+  axiom dependency closure — fully generic.
+* **Translation infrastructure pattern** (not the specific axioms,
+  but the pattern):
+  - Type-level: one `translate<Type>` axiom per opaque domain type
+    (sometimes with a corresponding `translate<Type>_inv` and a
+    `_roundtrip` pair for bijection).
+  - Field-level: one `translate_<Type>_<field>` projection-
+    commutation axiom per field that appears in postconditions.
+  - Aggregate-level: one `translate<Aggregate>` plus an `_iff`
+    bridging the verus-side `verusOpaqueCall*` to the domain
+    projection (e.g., `translateGenUsed_iff`,
+    `translateStorageItemsS_dom_iff_vk`).
+  - Options/config types: one `translate<Options>` plus per-field
+    commutations (mirror `translateAcquireOptions` /
+    `translateReleaseOptions`).
+* **Packaging-theorem proof shape.** For each protocol function:
+  ```
+  by_cases h_<variant1> : verusIsVariant "…" "Variant1" r_v = true
+  · simp only [h_<variant1>]; refine ⟨…⟩; exact <conjunct theorem|audit>
+  · — handle other variants, possibly nested by_cases on payload Bool
+  ```
+  Templated; the only thing that changes is the conjunct count and
+  variant set.
+* **Refinement transfer pattern** at the top: prove the abstract
+  spec's safety theorem once, lift it through `SimRel + per-action
+  refinement obligations` to the implementation.
+
+### Adapts by template — moderate per-protocol work
+
+These follow established patterns but need protocol-specific
+parameter filling:
+
+* **Translation axiom inventory.** Must enumerate the new
+  protocol's opaque types and their fields. For
+  `ddb-lock-rs` we have ~10 type-level + ~15 field-level + 3
+  aggregate-level + 2 inverse-roundtrip axioms (~30 total). The
+  count scales with the size of the protocol's data model, not its
+  complexity. Mostly mechanical: read each opaque type's field
+  list, write one axiom per field that appears in any
+  postcondition.
+* **`<protocol>_call_h_req_0_type` abbreviations.** Shared by
+  functions with the same `requires` clause (we share between
+  `heartbeat_call` and `release_call` via `lock_hold_h_req_0_type`).
+  Adaptation: copy the `requires` Prop verbatim from the emit-lean
+  output into a `def`. Mechanical but verbose. Could be automated
+  by emit-lean (open task — not done yet).
+* **Per-conjunct theorems (`<fn>_<branch>_<conjunct>_via_F5F6`).**
+  The proof technique is fixed: extract `(call …).property`,
+  `rw [h_<variant>]; simp`, project the conjunct via dotted-access
+  walks (`.1.1.1.2.…`), apply translation axioms. The *count*
+  scales with the number of postcondition conjuncts (acquire's Ok
+  body has 12, heartbeat's Ok body has 14, release's Ok bodies are
+  smaller). Counting projection paths through emit-lean's left-
+  associated chains requires careful goal inspection but is not
+  creative.
+* **Result-variant exclusivity audits.** One per concrete Result
+  type the protocol uses. We have three: `*_AcquireError`,
+  `*_HeartbeatError>`, `*_ReleaseError>`. Each is a one-line
+  audit-edge axiom with the same shape. Templated.
+* **`Bool` excluded-middle audits** (for `Result<Bool, …>` payload
+  Booleans, like release's `Ok(true)/Ok(false)` distinction). One
+  per such payload type. Templated.
+* **`<contract>_via_F5F6` packaging theorems.** Once the conjunct
+  theorems and audit-edges are in place, the packaging theorem
+  follows the templated proof shape above. Adaptation: identify
+  the variant lattice (binary for acquire/release Result; ternary
+  for heartbeat which has Err / LeaseExpired / Ok), and the
+  domain `match`-on-result branching that mirrors it.
+
+### Requires fresh creative work — protocol-specific
+
+These are where the next protocol's verification team has to
+actually think:
+
+* **The abstract spec (analog of Leslie's `MsgLeaseLock`).**
+  Designing the right *abstract* state machine is a research-grade
+  task: it must be small enough that its safety property is
+  proveable by hand (or with reasonable tactic effort), and faithful
+  enough that a refinement *exists*. For lock services: leader
+  election + lease tokens + heartbeat. For a different primitive,
+  this is a fresh modeling exercise.
+* **The simulation relation (`SimRel*`).** Picking which
+  implementation-state fields simulate which abstract-state
+  components is the central refinement-design question. Often
+  multiple wrong simulation relations exist before the right one;
+  several iterations of `acquire_refines` / `heartbeat_refines` /
+  `release_refines` were thrown away here before the multi-key
+  per-`LockKey`-parameterised version stuck. Domain-specific
+  insight required.
+* **Per-action refinement obligations.** Once the simulation
+  relation is fixed, each protocol action gets one
+  `<action>_refines` obligation. Discharging them surfaces the
+  invariants the simulation relation actually needs and reveals
+  *correctness bugs* in the implementation that even Verus's VCs
+  don't catch (this is how E1 was found here — the abstract spec
+  required a property the Rust CAS check didn't enforce). The
+  proofs are creative; the *hint* of where to look (a specific
+  conjunct in a refinement obligation) is mechanical.
+* **Audit-edge identification — which conjuncts F5+F6 doesn't
+  surface.** This is the main place per-protocol care is needed.
+  Three categories of mismatch arise (and each requires the
+  reviewer to *spot* them):
+  1. **Conjuncts encoded only in `requires`.** F5+F6 emits the
+     ensures, not the requires. If the domain contract relies on a
+     `requires`-clause fact (acquire's `pre.items` disjunction is
+     the canonical example), it must surface as an audit-edge or
+     by threading the requires through as a hypothesis.
+  2. **Frames the verifier discharges but emit-lean doesn't
+     surface.** "At every key other than the target, storage is
+     unchanged" — Verus's verifier knows this from the body, but
+     the emitted ensures may only constrain the target key.
+  3. **Structural facts about emit-lean's encoding.** Result
+     variant exclusivity (no third variant), Bool excluded middle,
+     the `ghost_items` ↔ domain map projection homomorphism — these
+     are about the encoding, not the protocol, but they show up as
+     audit-edges in trust closures.
+  Identifying these is essentially design-review work: read the
+  Verus source, read the emit-lean output, spot the gap. **Open
+  research direction:** can emit-lean be strengthened to surface
+  more of these automatically (especially category 2)?
+* **Performance / Verus-VC discharge.** Z3 may not discharge a new
+  protocol's VCs without proof annotations. Adding `assert_by`
+  hints, lemmas, and decreases clauses is the day-to-day Verus
+  work; not specific to the bridge. Difficulty scales with how
+  invariant-heavy the protocol is.
+* **Async-mode / weak-memory revisits.** If the next protocol
+  exhibits truly concurrent behavior (rather than the
+  request-response single-action shape ddb-lock-rs has), the
+  abstract spec needs an interleaving model and the simulation
+  becomes a stuttering simulation. Notes in
+  `async_leaselock_todo.md` hint at the cost.
+
+### Open infrastructure improvements (would help the next protocol)
+
+* **Auto-generate `_call_h_req_0_type` abbreviations** from the
+  emit-lean output, so the verbose `def` is not hand-copied.
+* **Auto-generate per-conjunct projection theorems** from the
+  emit-lean output. These are mechanical (already templated) and
+  would eliminate the largest class of repetitive work in step 6
+  deep.
+* **Strengthen emit-lean's frame surfacing** so the per-key items-
+  frame audit-edges (one per protocol-mutating function here)
+  become derived instead of axiomatic.
+* **Tactic-level support for "project the n-th conjunct of the
+  k-th branch of an emit-lean postcondition"** — replaces the
+  hand-counted `.1.1.1.2.…` paths with a structured query.
+* **Result variant exclusivity** as a generic emit-lean axiom over
+  any `core::result::Result<T, E>` rather than one per concrete
+  instantiation.
+
+---
+
 ## Findings surfaced by this work
 
 | # | Finding | Layer | Status |
@@ -439,21 +628,77 @@ Detailed write-ups in `findings-for-paper.md`.
      **No `generated_heartbeat_ensures` and no `heartbeat_contract`
      hand-axiom in the trust closure.**
 
+   - **Release packaging theorem landed** (commit `9024397`,
+     branch `feature/step6-deep-release`):
+     `release_contract_via_F5F6` derives the **full** body of
+     `release_contract` over domain types built from VerusTy values.
+     Trust closure (`#print axioms`):
+     - `propext` + `Quot.sound` + VerusBridge prelude.
+     - F5+F6 `release_call` axiom.
+     - Reuses `lock_hold_h_req_0_type` from heartbeat (single shared
+       `def` for the heartbeat / release precondition Prop).
+     - 2 new translation axioms for ReleaseOptions
+       (`translateReleaseOptions`,
+       `translateReleaseOptions_deleteOnRelease`,
+       `translateReleaseOptions_bestEffort`).
+     - 2 proven theorems
+       (`release_err_storage_eq_via_F5F6`,
+       `release_counter_frame_via_F5F6` — top-level counter forall
+       proven directly across both Err and non-Err branches).
+     - 4 audit-edge axioms (`release_audit_ok_true_body_via_F5F6`,
+       `release_audit_ok_false_body_via_F5F6`,
+       `release_audit_items_frame_via_F5F6`,
+       `verusIsVariant_ReleaseResult_not_Ok_is_Err`) plus a small
+       Bool excluded-middle audit `verusBool_em`.
+     **No `generated_release_ensures` and no `release_contract`
+     hand-axiom in the trust closure.**
+
+   ### All three protocol packagings now landed
+
+   At this point all three protocol contracts —
+   `acquire_contract`, `heartbeat_contract`, `release_contract` —
+   have `_via_F5F6` packaging theorems whose trust closures are
+   built from F5+F6+F7 `_call` axioms + per-projection translation
+   axioms + a small inventory of audit-edges (each with a concrete
+   `crates/ddb-lock-core-verify/src/protocol/*.rs` audit point).
+   None of the three packaging theorems depends on the
+   corresponding `generated_*_ensures` hand-axiom or the original
+   monolithic `_contract` hand-axioms.
+
+   - **`RustStep` rewire landed** (commit `148ecae`):
+     * The three monolithic Tier-1 trust-edge axioms
+       (`generated_acquire_ensures`,
+       `generated_heartbeat_ensures`,
+       `generated_release_ensures`) are **deleted** from
+       `VerusTranslation.lean`.
+     * The three universal-form domain contract theorems
+       (`acquire_contract`, `heartbeat_contract`,
+       `release_contract`, in the `VerusContracts` namespace
+       block) are also deleted; they were 1-line derivations from
+       the now-deleted axioms and were never used as terms in any
+       proof in this codebase.
+     * Discovered during the rewire: `ddb_lock_rs_writes_serialized_at`'s
+       `#print axioms` already did NOT depend on
+       `generated_*_ensures` or `_contract`. `RustStep`'s
+       `hContract` field is consumed via destructuring in
+       `acquire_refines` / `heartbeat_refines` / `release_refines`,
+       but no `RustStep.acquire` / `.heartbeat` / `.release`
+       constructor is invoked anywhere in this codebase — the
+       inductive's reachability is a meta-claim about Rust
+       traces. So the deletion is housekeeping; the trust-edge
+       reshape proper happened when the `_via_F5F6` packaging
+       theorems supplanted the universal-form contracts as the
+       canonical source.
+     * Comments in `Refinement.lean` and docstrings in
+       `VerusContracts.lean` updated to forward to `_via_F5F6`.
+
    **Remaining for full step 6 deep:**
-   * **Release** (3 ensures clauses, same shape as heartbeat, also
-     takes `h_req_0` of the same `lock_hold_h_req_0_type`). Pattern
-     is now established — directly copy heartbeat's audit-edge +
-     packaging structure.
-   * **`RustStep` rewire** — once all three contracts have
-     `_via_F5F6` versions, point `RustStep`'s constructors at the
-     packaging theorems instead of the `_contract` hand-axioms /
-     `generated_*_ensures` chain. After the rewire,
-     `generated_*_ensures` can be deleted.
    * **Audit-edge derivations** (lower priority, optional polish):
-     several of the heartbeat audit-edges (e.g. the LeaseExpired
-     body) admit in-Lean derivation from F5+F6 conj 2 plus
-     LockItem / StoredLock extensionality. Doing so shrinks the
-     audit-edge inventory but doesn't change the trust shape.
+     several of the heartbeat / release audit-edges (e.g. the
+     LeaseExpired body, the Ok(true) body) admit in-Lean derivation
+     from F5+F6 + LockItem / StoredLock extensionality. Doing so
+     shrinks the audit-edge inventory but doesn't change the trust
+     shape (the audit point stays the same).
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s

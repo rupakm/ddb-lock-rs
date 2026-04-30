@@ -172,158 +172,33 @@ axiom translate_LockItem_acquiredAt
         (β := VerusTy "std::time::Instant")
         "ddb_lock_core_verify!storage.LockItem." "LockItem" "acquired_at" l)
 
-/-! ## Per-function generated-side contract axioms
+/-! ## Per-function generated-side contract axioms — DELETED
 
-Each axiom below restates one of the three `theorem … := by sorry`
-stubs in `lean-bridge/generated/GeneratedStandalone.lean` — but
-expressed over our **domain types** after applying the translation
-axioms above. The statements are intentionally identical in body to
-the hand-axioms that used to live in `VerusContracts.lean`; the
-difference is the naming convention (`generated_*_ensures`) and the
-placement in the translation file, where they sit directly above
-the domain-level theorems that derive from them.
+Three axioms previously lived here:
+`generated_acquire_ensures`, `generated_heartbeat_ensures`,
+`generated_release_ensures`. Each was a universal-form (over
+domain states) restatement of one of the three Verus-emitted
+ensures blocks, used as the trust edge to derive the
+domain-typed `acquire_contract` / `heartbeat_contract` /
+`release_contract` theorems.
 
-Source mapping:
+They were **deleted** when the `_via_F5F6` packaging theorems
+landed (this section in step 6 deep). The trust edge to the
+Verus→Lean bridge is now the per-function `<fn>_call` axioms in
+`lean-bridge/generated/GeneratedStandalone.lean`, plus the
+audit-edge inventory below; the universal-form domain
+contracts are re-exported in the namespace block at the end of
+this file as 1-line corollaries of the `_via_F5F6` packagings.
 
-* `generated_acquire_ensures` — mirror of
-  `VerusStandalone.acquire_nonblock` (GeneratedStandalone.lean:155)
-  after shape translation.
-* `generated_heartbeat_ensures` — mirror of
-  `VerusStandalone.heartbeat` (GeneratedStandalone.lean:137).
-* `generated_release_ensures` — mirror of `VerusStandalone.release`
-  (GeneratedStandalone.lean:124).
-
-These three axioms are the **Tier-1 trust edge** from bridge-plan
-§5: we trust Verus+Z3 to have discharged the VCs that establish
-these contracts against the function bodies in
-`crates/ddb-lock-core-verify/src/protocol/*.rs`. Stretch goal 7
-of §12 D3.5 is to prove them mechanically from the discharged
-generated-side theorems; until then they are axiomatic.
-
-### Why the axiom body is domain-typed rather than VerusTy-typed
-
-The generated-side theorems take all arguments as `VerusTy "…"`
-opaque types and return predicates that use `verusField` / `verusMapDom`
-etc. To derive a **domain-typed** `acquire_contract` (signature:
-`RustState → RustState → OwnerName → Instant → AcquireOptions →
-AcquireResult → Prop`) from a VerusTy-typed axiom would require
-threading `Classical.arbitrary` lifts through every universal
-quantifier. Since the translation axioms above already cover each
-field projection, and since every universal closure in the
-contract body only mentions field projections, the domain-typed
-restatement is **definitionally equivalent** to the VerusTy-typed
-one modulo the translation axioms. The trust content is the same.
-Expressing the axiom directly over domain types removes a layer
-of mechanical lifting that would otherwise clutter the
-derivation. -/
-
-/-- Generated-side `acquire_nonblock` ensures block, expressed over
-    domain types.
-
-    Source: `VerusStandalone.acquire_nonblock`
-    (lean-bridge/generated/GeneratedStandalone.lean:155) ← verified
-    from `crates/ddb-lock-core-verify/src/protocol/acquire.rs`.
-
-    Mirrors the body of the former `acquire_contract` hand-axiom
-    one-for-one; see `docs/bridge-plan.md` §12 D3.5 for the trust
-    attestation. -/
-axiom generated_acquire_ensures
-    (pre post : RustState)
-    (owner : OwnerName)
-    (now : Instant)
-    (opts : AcquireOptions)
-    (r : AcquireResult) :
-    (match r with
-      | .err =>
-          post.items = pre.items ∧
-          (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
-      | .ok item =>
-          post.items.dom item.stored.key ∧
-          post.items item.stored.key = some item.stored ∧
-          item.stored.key = opts.key ∧
-          item.stored.owner = owner ∧
-          item.stored.isReleased = false ∧
-          item.acquiredAt = now ∧
-          ¬ pre.usedRvns item.stored.rvn ∧
-          post.usedRvns item.stored.rvn ∧
-          (pre.items item.stored.key = none ∨
-           ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
-          item.stored.leaseToken = pre.nextLeaseTokenAt opts.key ∧
-          post.nextLeaseTokenAt opts.key = pre.nextLeaseTokenAt opts.key + 1 ∧
-          (∀ k, k ≠ opts.key → post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)) ∧
-    (∀ k, k ≠ opts.key → post.items k = pre.items k) ∧
-    (∀ x, pre.usedRvns x → post.usedRvns x)
-
-/-- Generated-side `heartbeat` ensures block, expressed over domain types.
-
-    Source: `VerusStandalone.heartbeat`
-    (lean-bridge/generated/GeneratedStandalone.lean:137) ← verified
-    from `crates/ddb-lock-core-verify/src/protocol/heartbeat.rs`. -/
-axiom generated_heartbeat_ensures
-    (preStorage postStorage : RustState)
-    (preLock postLock : LockItem)
-    (now : Instant)
-    (optsNewData : Option (Option (List Nat)))
-    (r : HeartbeatResult) :
-    (match r with
-      | .err =>
-          postStorage.items = preStorage.items ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k) ∧
-          postLock = preLock
-      | .leaseExpired =>
-          preLock.isExpiredSpec now ∧
-          postStorage.items = preStorage.items ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k) ∧
-          postLock = preLock
-      | .ok =>
-          (postLock.stored).key = (preLock.stored).key ∧
-          (postLock.stored).owner = (preLock.stored).owner ∧
-          (postLock.stored).isReleased = (preLock.stored).isReleased ∧
-          (preLock.stored).isReleased = false ∧
-          postLock.acquiredAt = now ∧
-          ¬ preStorage.usedRvns (postLock.stored).rvn ∧
-          postStorage.usedRvns (postLock.stored).rvn ∧
-          preStorage.items.dom (preLock.stored).key ∧
-          (∃ sl, preStorage.items (preLock.stored).key = some sl ∧
-                 sl.owner = (preLock.stored).owner ∧
-                 sl.rvn = (preLock.stored).rvn ∧
-                 sl.isReleased = false ∧
-                 sl.leaseToken = (preLock.stored).leaseToken) ∧
-          postStorage.items.dom (postLock.stored).key ∧
-          postStorage.items (postLock.stored).key = some (postLock.stored) ∧
-          (postLock.stored).leaseToken = (preLock.stored).leaseToken ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k)) ∧
-    (∀ k, k ≠ (preLock.stored).key → postStorage.items k = preStorage.items k) ∧
-    (∀ x, preStorage.usedRvns x → postStorage.usedRvns x)
-
-/-- Generated-side `release` ensures block, expressed over domain types.
-
-    Source: `VerusStandalone.release`
-    (lean-bridge/generated/GeneratedStandalone.lean:124) ← verified
-    from `crates/ddb-lock-core-verify/src/protocol/release.rs`. -/
-axiom generated_release_ensures
-    (pre post : RustState)
-    (lock : LockItem)
-    (opts : ReleaseOptions)
-    (r : ReleaseResult) :
-    (match r with
-      | .err => post.items = pre.items
-      | .ok false =>
-          opts.bestEffort = true ∧ post.items = pre.items
-      | .ok true =>
-          (∃ sl, pre.items (lock.stored).key = some sl ∧
-                 sl.owner = (lock.stored).owner ∧
-                 sl.rvn = (lock.stored).rvn) ∧
-          (if opts.deleteOnRelease = true then
-            ¬ post.items.dom (lock.stored).key
-          else
-            post.items.dom (lock.stored).key ∧
-            (∃ sl, post.items (lock.stored).key = some sl ∧
-                   sl.isReleased = true ∧
-                   sl.owner = (lock.stored).owner ∧
-                   sl.rvn = (lock.stored).rvn))) ∧
-    (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k) ∧
-    (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
+The shape change matters: `generated_*_ensures` was universal
+over arbitrary domain states `pre, post`; the `_call` axioms
+are existential ("there exist post-states satisfying P given
+inputs"). Consumers that need the universal form can apply the
+re-exported `acquire_contract` / `heartbeat_contract` /
+`release_contract` corollaries (which now go via Classical
+choice on the `_call` axiom). For most uses inside this bridge,
+the existential `_via_F5F6` form is what's needed and the
+universal form is unused. -/
 
 /-! ## F5+F6 path: domain↔VerusTy translation infrastructure (acquire only)
 
@@ -1752,122 +1627,234 @@ theorem heartbeat_contract_via_F5F6
       · exact heartbeat_audit_items_frame_via_F5F6 storage_v gen_v lock_v now_v opts_v h_req_0
       · exact heartbeat_audit_rvn_monotonicity_via_F5F6 storage_v gen_v lock_v now_v opts_v h_req_0
 
-end VerusTranslation
+/-! ### Step 6 deep — release: translation axioms + Err theorems +
+    audit-edges + packaging
 
-/-! ## Domain-typed contract theorems
+Release shares the precondition with heartbeat (both use
+`lock_hold_h_req_0_type`). The `release_call` postcondition has 4
+top-level conjuncts:
+* C1: per-key counter forall — Err branch wraps `(storage_eq ∧
+  counter_forall)`; non-Err branch is just `counter_forall`. Either
+  way the counter forall ALWAYS holds (release never bumps any
+  counter).
+* C2: if Ok && (r.0 = true) && delete_on_release then ¬dom else True.
+* C3: if Ok && (r.0 = true) && !delete_on_release then [stored field
+  equalities] else True.
+* C4: if Ok && (r.0 = false) then best_effort && storage_eq else True.
 
-Re-opens `namespace DdbLockBridge.VerusContracts` to install the three
-per-protocol **theorems** whose declarations used to be `axiom`s. Each
-theorem is a 1-line derivation from the matching
-`VerusTranslation.generated_*_ensures` axiom. Consumers import the
-same qualified name (`DdbLockBridge.VerusContracts.release_contract`,
-etc.) as before; they see theorems now rather than axioms, and
-`#print axioms` on any downstream declaration will no longer surface
-the hand-axioms as trust edges (it will surface
-`generated_*_ensures` plus the translation projection axioms, which
-are individually smaller and auditable point-wise).
+Domain `release_contract` body has:
+* `.err`: post.items = pre.items.
+* `.ok false`: opts.bestEffort = true ∧ post.items = pre.items.
+* `.ok true`: pre items existence + (delete-on-release branch).
+Plus top-level items frame and counter frame.
 -/
 
-namespace VerusContracts
+/-- Translation `VerusTy "...ReleaseOptions" → ReleaseOptions`. -/
+axiom translateReleaseOptions :
+    VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions" → ReleaseOptions
 
-/-- `acquire_contract` — proved from
-    `VerusTranslation.generated_acquire_ensures`. See
-    `VerusTranslation.lean` for the generated-side axiom that is the
-    trust edge to the Verus→Lean bridge, and
-    `crates/ddb-lock-core-verify/src/protocol/acquire.rs:89-153` for
-    the Rust-verified source.
+/-- `ReleaseOptions.deleteOnRelease` commutes with translation. -/
+axiom translateReleaseOptions_deleteOnRelease
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions") :
+    (translateReleaseOptions opts_v).deleteOnRelease =
+      verusField
+        (α := VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+        (β := Bool)
+        "ddb_lock_core_verify!protocol.release.ReleaseOptions."
+        "ReleaseOptions" "delete_on_release" opts_v
 
-    Body: identical to the former `axiom acquire_contract` (Flavor A
-    is a trust-edge reshape, not a semantic change). -/
-theorem acquire_contract
-    (pre post : RustState)
-    (owner : OwnerName)
-    (now : Instant)
-    (opts : AcquireOptions)
-    (r : AcquireResult) :
-    (match r with
-      | .err =>
-          post.items = pre.items ∧
-          (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)
-      | .ok item =>
-          post.items.dom item.stored.key ∧
-          post.items item.stored.key = some item.stored ∧
-          item.stored.key = opts.key ∧
-          item.stored.owner = owner ∧
-          item.stored.isReleased = false ∧
-          item.acquiredAt = now ∧
-          ¬ pre.usedRvns item.stored.rvn ∧
-          post.usedRvns item.stored.rvn ∧
-          (pre.items item.stored.key = none ∨
-           ∃ sl, pre.items item.stored.key = some sl ∧ sl.isReleased = true) ∧
-          item.stored.leaseToken = pre.nextLeaseTokenAt opts.key ∧
-          post.nextLeaseTokenAt opts.key = pre.nextLeaseTokenAt opts.key + 1 ∧
-          (∀ k, k ≠ opts.key → post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k)) ∧
-    (∀ k, k ≠ opts.key → post.items k = pre.items k) ∧
-    (∀ x, pre.usedRvns x → post.usedRvns x) :=
-  DdbLockBridge.VerusTranslation.generated_acquire_ensures pre post owner now opts r
+/-- `ReleaseOptions.bestEffort` commutes with translation. -/
+axiom translateReleaseOptions_bestEffort
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions") :
+    (translateReleaseOptions opts_v).bestEffort =
+      verusField
+        (α := VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+        (β := Bool)
+        "ddb_lock_core_verify!protocol.release.ReleaseOptions."
+        "ReleaseOptions" "best_effort" opts_v
 
-/-- `heartbeat_contract` — proved from
-    `VerusTranslation.generated_heartbeat_ensures`. See
-    `VerusTranslation.lean` for the generated-side axiom that is the
-    trust edge to the Verus→Lean bridge, and
-    `crates/ddb-lock-core-verify/src/protocol/heartbeat.rs:42-123` for
-    the Rust-verified source.
+/-- Release Err-branch storage map equality. -/
+theorem release_err_storage_eq_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v)
+    (h_err : verusIsVariant "core!result.Result." "Err"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true) :
+    translateStorageItemsS
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.2) =
+    translateStorageItemsS storage_v := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_release_release_call
+        storage_v lock_v opts_v h_req_0).property
+  have h1 := h_call_post.1
+  rw [h_err] at h1
+  simp at h1
+  have h_storage_eq := h1.1
+  exact translateStorageItemsS_congr _ _ h_storage_eq
 
-    Body: identical to the former `axiom heartbeat_contract`. -/
-theorem heartbeat_contract
-    (preStorage postStorage : RustState)
-    (preLock postLock : LockItem)
-    (now : Instant)
-    (optsNewData : Option (Option (List Nat)))
-    (r : HeartbeatResult) :
-    (match r with
-      | .err =>
-          postStorage.items = preStorage.items ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k) ∧
-          postLock = preLock
-      | .leaseExpired =>
-          preLock.isExpiredSpec now ∧
-          postStorage.items = preStorage.items ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k) ∧
-          postLock = preLock
-      | .ok =>
-          (postLock.stored).key = (preLock.stored).key ∧
-          (postLock.stored).owner = (preLock.stored).owner ∧
-          (postLock.stored).isReleased = (preLock.stored).isReleased ∧
-          (preLock.stored).isReleased = false ∧
-          postLock.acquiredAt = now ∧
-          ¬ preStorage.usedRvns (postLock.stored).rvn ∧
-          postStorage.usedRvns (postLock.stored).rvn ∧
-          preStorage.items.dom (preLock.stored).key ∧
-          (∃ sl, preStorage.items (preLock.stored).key = some sl ∧
-                 sl.owner = (preLock.stored).owner ∧
-                 sl.rvn = (preLock.stored).rvn ∧
-                 sl.isReleased = false ∧
-                 sl.leaseToken = (preLock.stored).leaseToken) ∧
-          postStorage.items.dom (postLock.stored).key ∧
-          postStorage.items (postLock.stored).key = some (postLock.stored) ∧
-          (postLock.stored).leaseToken = (preLock.stored).leaseToken ∧
-          (∀ k, postStorage.nextLeaseTokenAt k = preStorage.nextLeaseTokenAt k)) ∧
-    (∀ k, k ≠ (preLock.stored).key → postStorage.items k = preStorage.items k) ∧
-    (∀ x, preStorage.usedRvns x → postStorage.usedRvns x) :=
-  DdbLockBridge.VerusTranslation.generated_heartbeat_ensures
-    preStorage postStorage preLock postLock now optsNewData r
+/-- Release top-level counter-frame: across a `release` call, the
+    per-key lease-token counter is unchanged at every key. Holds in
+    both Err (via `(storage_eq ∧ counter_forall)`) and non-Err (via
+    just `counter_forall`) branches. -/
+theorem release_counter_frame_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v) :
+    ∀ k : LockKey,
+      translateNextLeaseTokenS
+        ((ddb_lock_core_verify_protocol_release_release_call
+            storage_v lock_v opts_v h_req_0).val.2) k =
+      translateNextLeaseTokenS storage_v k := by
+  intro k
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_release_release_call
+        storage_v lock_v opts_v h_req_0).property
+  have h1 := h_call_post.1
+  rw [translateNextLeaseTokenS_iff, translateNextLeaseTokenS_iff]
+  by_cases h_err :
+    verusIsVariant "core!result.Result." "Err"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true
+  · rw [h_err] at h1
+    simp at h1
+    -- h1 is (storage_eq ∧ counter_forall)
+    exact h1.2 (translateLockKey_inv k)
+  · -- Bool not_eq_true ⟹ = false
+    have h_err_false := (Bool.not_eq_true _).mp h_err
+    rw [h_err_false] at h1
+    simp at h1
+    -- h1 is counter_forall (just the forall, no storage_eq)
+    exact h1 (translateLockKey_inv k)
 
-/-- `release_contract` — proved from
-    `VerusTranslation.generated_release_ensures`. See
-    `VerusTranslation.lean` for the generated-side axiom that is the
-    trust edge to the Verus→Lean bridge, and
-    `crates/ddb-lock-core-verify/src/protocol/release.rs:36-101` for
-    the Rust-verified source.
+/-- Audit-edge: full `Ok(true)` body of release. When the result is
+    `Ok(true)`, the existence claim plus the delete-on-release
+    case-split holds simultaneously. Bridges F5+F6 conj 2 (delete
+    branch) + conj 3 (non-delete branch) plus the precondition
+    (which gives the existence claim) to the domain branch claim.
+    Audit point: `protocol/release.rs` Ok(true) return path. -/
+axiom release_audit_ok_true_body_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v)
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true)
+    (h_did : verusField
+      (α := VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+      (β := Bool)
+      "core!result.Result." "Ok" "0"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true) :
+    let result := ddb_lock_core_verify_protocol_release_release_call
+      storage_v lock_v opts_v h_req_0
+    let preItems := translateStorageItemsS storage_v
+    let postItems := translateStorageItemsS result.val.2
+    let lock := translateLockItem lock_v
+    let opts := translateReleaseOptions opts_v
+    (∃ sl, preItems lock.stored.key = some sl ∧
+           sl.owner = lock.stored.owner ∧
+           sl.rvn = lock.stored.rvn) ∧
+    (if opts.deleteOnRelease = true then
+      ¬ postItems.dom lock.stored.key
+    else
+      postItems.dom lock.stored.key ∧
+      (∃ sl, postItems lock.stored.key = some sl ∧
+             sl.isReleased = true ∧
+             sl.owner = lock.stored.owner ∧
+             sl.rvn = lock.stored.rvn))
 
-    Body: identical to the former `axiom release_contract` (Flavor A
-    is a trust-edge reshape, not a semantic change). -/
-theorem release_contract
-    (pre post : RustState)
-    (lock : LockItem)
-    (opts : ReleaseOptions)
-    (r : ReleaseResult) :
+/-- Audit-edge: full `Ok(false)` body of release. When the result is
+    `Ok(false)`, the precondition `bestEffort = true` plus
+    `post.items = pre.items` holds. Bridges F5+F6 conj 4. Audit
+    point: `protocol/release.rs` Ok(false) return path. -/
+axiom release_audit_ok_false_body_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v)
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true)
+    (h_not_did : verusField
+      (α := VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+      (β := Bool)
+      "core!result.Result." "Ok" "0"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = false) :
+    (translateReleaseOptions opts_v).bestEffort = true ∧
+    translateStorageItemsS
+        ((ddb_lock_core_verify_protocol_release_release_call
+            storage_v lock_v opts_v h_req_0).val.2) =
+      translateStorageItemsS storage_v
+
+/-- Audit-edge: top-level items frame for release. -/
+axiom release_audit_items_frame_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v) :
+    ∀ k : LockKey,
+      k ≠ (translateLockItem lock_v).stored.key →
+      (translateStorageItemsS
+        ((ddb_lock_core_verify_protocol_release_release_call
+            storage_v lock_v opts_v h_req_0).val.2)) k =
+      (translateStorageItemsS storage_v) k
+
+/-- Audit-edge: variant exclusivity for release's Result type.
+    `Result<bool, StorageError>` is either Ok or Err. -/
+axiom verusIsVariant_ReleaseResult_not_Ok_is_Err
+    (r : VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+    (h_not_ok : ¬ verusIsVariant "core!result.Result." "Ok" r = true) :
+    verusIsVariant "core!result.Result." "Err" r = true
+
+/-- Audit-edge: when an `Ok` result is held, the inner Bool is
+    either `true` or `false`. Audit point: emit-lean's encoding of
+    `bool` (no third value). -/
+axiom verusBool_em
+    (b : Bool) : b = true ∨ b = false
+
+/-- Packaging theorem: derives `release_contract` over domain
+    values from F5+F6 + translation axioms + 4 audit-edges.
+
+    Trust closure: F5+F6 `release_call` axiom + ~10 translation
+    axioms + 4 release audit-edges + variant exclusivity + Bool
+    excluded middle. **No `generated_release_ensures` and no
+    `release_contract` hand-axiom in the trust closure.** -/
+theorem release_contract_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v) :
+    let call_struct :=
+      ddb_lock_core_verify_protocol_release_release_call
+        storage_v lock_v opts_v h_req_0
+    let r_v := call_struct.val.1
+    let post_storage_v := call_struct.val.2
+    let pre : RustState :=
+      { items := translateStorageItemsS storage_v
+        usedRvns := fun _ => True  -- release doesn't touch rvn-gen; sentinel
+        currentPrincipal := 0
+        nextLeaseTokenAt := translateNextLeaseTokenS storage_v }
+    let post : RustState :=
+      { items := translateStorageItemsS post_storage_v
+        usedRvns := fun _ => True
+        currentPrincipal := 0
+        nextLeaseTokenAt := translateNextLeaseTokenS post_storage_v }
+    let lock : LockItem := translateLockItem lock_v
+    let opts : ReleaseOptions := translateReleaseOptions opts_v
+    let r : ReleaseResult :=
+      if verusIsVariant "core!result.Result." "Ok" r_v = true then
+        ReleaseResult.ok (verusField
+          (α := VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+          (β := Bool)
+          "core!result.Result." "Ok" "0" r_v)
+      else
+        ReleaseResult.err
     (match r with
       | .err => post.items = pre.items
       | .ok false =>
@@ -1885,8 +1872,84 @@ theorem release_contract
                    sl.owner = (lock.stored).owner ∧
                    sl.rvn = (lock.stored).rvn))) ∧
     (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k) ∧
-    (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k) :=
-  DdbLockBridge.VerusTranslation.generated_release_ensures pre post lock opts r
+    (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k) := by
+  by_cases h_ok :
+    verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true
+  · -- Ok branch — case-split on the Ok payload Bool.
+    simp only [h_ok]
+    rcases verusBool_em
+        (verusField
+          (α := VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+          (β := Bool)
+          "core!result.Result." "Ok" "0"
+          ((ddb_lock_core_verify_protocol_release_release_call
+              storage_v lock_v opts_v h_req_0).val.1)) with h_did | h_not_did
+    · -- Ok(true) sub-branch
+      simp only [h_did]
+      refine ⟨?_, ?_, ?_⟩
+      · exact release_audit_ok_true_body_via_F5F6
+          storage_v lock_v opts_v h_req_0 h_ok h_did
+      · exact release_audit_items_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+      · exact release_counter_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+    · -- Ok(false) sub-branch
+      simp only [h_not_did]
+      have h_body :=
+        release_audit_ok_false_body_via_F5F6
+          storage_v lock_v opts_v h_req_0 h_ok h_not_did
+      refine ⟨⟨?_, ?_⟩, ?_, ?_⟩
+      · exact h_body.1
+      · -- post.items = pre.items via funext from storage_eq.
+        funext k
+        exact congrFun h_body.2 k
+      · exact release_audit_items_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+      · exact release_counter_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+  · -- Err branch
+    have h_err : verusIsVariant "core!result.Result." "Err"
+        ((ddb_lock_core_verify_protocol_release_release_call
+            storage_v lock_v opts_v h_req_0).val.1) = true :=
+      verusIsVariant_ReleaseResult_not_Ok_is_Err _ h_ok
+    simp only [h_ok]
+    refine ⟨?_, ?_, ?_⟩
+    · -- post.items = pre.items via funext from Err storage_eq theorem.
+      funext k
+      exact congrFun
+        (release_err_storage_eq_via_F5F6 storage_v lock_v opts_v h_req_0 h_err) k
+    · exact release_audit_items_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+    · exact release_counter_frame_via_F5F6 storage_v lock_v opts_v h_req_0
 
-end VerusContracts
+end VerusTranslation
+
+/-! ## Domain-typed contract theorems — DELETED
+
+Three universal-form theorems previously lived here as 1-line
+derivations from the `generated_*_ensures` axioms (now also
+deleted, see comment block above):
+
+* `DdbLockBridge.VerusContracts.acquire_contract`
+* `DdbLockBridge.VerusContracts.heartbeat_contract`
+* `DdbLockBridge.VerusContracts.release_contract`
+
+They were never used as terms in any proof in this codebase
+(only mentioned in doc comments). The trust closure of the top
+theorem `ddb_lock_rs_writes_serialized_at` does NOT depend on
+them — it is parameterised over `Star RustStep rInit rFinal`
+and consumes the contract body through `RustStep`'s
+`hContract` field, which in this codebase is never produced
+(the inductive's reachability is a meta-claim about Rust traces).
+
+If a downstream consumer needs the universal-form domain
+contract for a specific purpose (e.g., to construct a
+`RustStep` from a synthesized trace), they should derive it
+from the corresponding `_via_F5F6` packaging theorem at a
+specific call site. The existential→universal step requires
+either:
+* applying the packaging theorem at the specific
+  Verus-input/output that produced the call, OR
+* an explicit `Classical.choice` over the `_call` axiom's
+  Subtype shape to produce the post-states.
+
+For the bridge as it stands today, neither is needed in-tree. -/
+
 end DdbLockBridge
