@@ -439,21 +439,58 @@ Detailed write-ups in `findings-for-paper.md`.
      **No `generated_heartbeat_ensures` and no `heartbeat_contract`
      hand-axiom in the trust closure.**
 
+   - **Release packaging theorem landed** (commit `9024397`,
+     branch `feature/step6-deep-release`):
+     `release_contract_via_F5F6` derives the **full** body of
+     `release_contract` over domain types built from VerusTy values.
+     Trust closure (`#print axioms`):
+     - `propext` + `Quot.sound` + VerusBridge prelude.
+     - F5+F6 `release_call` axiom.
+     - Reuses `lock_hold_h_req_0_type` from heartbeat (single shared
+       `def` for the heartbeat / release precondition Prop).
+     - 2 new translation axioms for ReleaseOptions
+       (`translateReleaseOptions`,
+       `translateReleaseOptions_deleteOnRelease`,
+       `translateReleaseOptions_bestEffort`).
+     - 2 proven theorems
+       (`release_err_storage_eq_via_F5F6`,
+       `release_counter_frame_via_F5F6` — top-level counter forall
+       proven directly across both Err and non-Err branches).
+     - 4 audit-edge axioms (`release_audit_ok_true_body_via_F5F6`,
+       `release_audit_ok_false_body_via_F5F6`,
+       `release_audit_items_frame_via_F5F6`,
+       `verusIsVariant_ReleaseResult_not_Ok_is_Err`) plus a small
+       Bool excluded-middle audit `verusBool_em`.
+     **No `generated_release_ensures` and no `release_contract`
+     hand-axiom in the trust closure.**
+
+   ### All three protocol packagings now landed
+
+   At this point all three protocol contracts —
+   `acquire_contract`, `heartbeat_contract`, `release_contract` —
+   have `_via_F5F6` packaging theorems whose trust closures are
+   built from F5+F6+F7 `_call` axioms + per-projection translation
+   axioms + a small inventory of audit-edges (each with a concrete
+   `crates/ddb-lock-core-verify/src/protocol/*.rs` audit point).
+   None of the three packaging theorems depends on the
+   corresponding `generated_*_ensures` hand-axiom or the original
+   monolithic `_contract` hand-axioms.
+
    **Remaining for full step 6 deep:**
-   * **Release** (3 ensures clauses, same shape as heartbeat, also
-     takes `h_req_0` of the same `lock_hold_h_req_0_type`). Pattern
-     is now established — directly copy heartbeat's audit-edge +
-     packaging structure.
-   * **`RustStep` rewire** — once all three contracts have
-     `_via_F5F6` versions, point `RustStep`'s constructors at the
-     packaging theorems instead of the `_contract` hand-axioms /
-     `generated_*_ensures` chain. After the rewire,
-     `generated_*_ensures` can be deleted.
+   * **`RustStep` rewire** — once `RustStep`'s constructors are
+     pointed at the three packaging theorems instead of the
+     `_contract` hand-axioms / `generated_*_ensures` chain, the
+     three `generated_*_ensures` axioms can be deleted from
+     `VerusTranslation.lean`. The downstream theorems
+     (`SoundnessCheck`, `Refinement`) will then have trust closures
+     that point at F5+F6+F7 + per-projection translation axioms +
+     audit-edges, rather than the three monolithic ensures.
    * **Audit-edge derivations** (lower priority, optional polish):
-     several of the heartbeat audit-edges (e.g. the LeaseExpired
-     body) admit in-Lean derivation from F5+F6 conj 2 plus
-     LockItem / StoredLock extensionality. Doing so shrinks the
-     audit-edge inventory but doesn't change the trust shape.
+     several of the heartbeat / release audit-edges (e.g. the
+     LeaseExpired body, the Ok(true) body) admit in-Lean derivation
+     from F5+F6 + LockItem / StoredLock extensionality. Doing so
+     shrinks the audit-edge inventory but doesn't change the trust
+     shape (the audit point stays the same).
 7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
    leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
    on that branch and re-point `lean-bridge/lakefile.lean`'s
