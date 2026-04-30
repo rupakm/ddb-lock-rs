@@ -1752,6 +1752,298 @@ theorem heartbeat_contract_via_F5F6
       · exact heartbeat_audit_items_frame_via_F5F6 storage_v gen_v lock_v now_v opts_v h_req_0
       · exact heartbeat_audit_rvn_monotonicity_via_F5F6 storage_v gen_v lock_v now_v opts_v h_req_0
 
+/-! ### Step 6 deep — release: translation axioms + Err theorems +
+    audit-edges + packaging
+
+Release shares the precondition with heartbeat (both use
+`lock_hold_h_req_0_type`). The `release_call` postcondition has 4
+top-level conjuncts:
+* C1: per-key counter forall — Err branch wraps `(storage_eq ∧
+  counter_forall)`; non-Err branch is just `counter_forall`. Either
+  way the counter forall ALWAYS holds (release never bumps any
+  counter).
+* C2: if Ok && (r.0 = true) && delete_on_release then ¬dom else True.
+* C3: if Ok && (r.0 = true) && !delete_on_release then [stored field
+  equalities] else True.
+* C4: if Ok && (r.0 = false) then best_effort && storage_eq else True.
+
+Domain `release_contract` body has:
+* `.err`: post.items = pre.items.
+* `.ok false`: opts.bestEffort = true ∧ post.items = pre.items.
+* `.ok true`: pre items existence + (delete-on-release branch).
+Plus top-level items frame and counter frame.
+-/
+
+/-- Translation `VerusTy "...ReleaseOptions" → ReleaseOptions`. -/
+axiom translateReleaseOptions :
+    VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions" → ReleaseOptions
+
+/-- `ReleaseOptions.deleteOnRelease` commutes with translation. -/
+axiom translateReleaseOptions_deleteOnRelease
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions") :
+    (translateReleaseOptions opts_v).deleteOnRelease =
+      verusField
+        (α := VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+        (β := Bool)
+        "ddb_lock_core_verify!protocol.release.ReleaseOptions."
+        "ReleaseOptions" "delete_on_release" opts_v
+
+/-- `ReleaseOptions.bestEffort` commutes with translation. -/
+axiom translateReleaseOptions_bestEffort
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions") :
+    (translateReleaseOptions opts_v).bestEffort =
+      verusField
+        (α := VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+        (β := Bool)
+        "ddb_lock_core_verify!protocol.release.ReleaseOptions."
+        "ReleaseOptions" "best_effort" opts_v
+
+/-- Release Err-branch storage map equality. -/
+theorem release_err_storage_eq_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v)
+    (h_err : verusIsVariant "core!result.Result." "Err"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true) :
+    translateStorageItemsS
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.2) =
+    translateStorageItemsS storage_v := by
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_release_release_call
+        storage_v lock_v opts_v h_req_0).property
+  have h1 := h_call_post.1
+  rw [h_err] at h1
+  simp at h1
+  have h_storage_eq := h1.1
+  exact translateStorageItemsS_congr _ _ h_storage_eq
+
+/-- Release top-level counter-frame: across a `release` call, the
+    per-key lease-token counter is unchanged at every key. Holds in
+    both Err (via `(storage_eq ∧ counter_forall)`) and non-Err (via
+    just `counter_forall`) branches. -/
+theorem release_counter_frame_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v) :
+    ∀ k : LockKey,
+      translateNextLeaseTokenS
+        ((ddb_lock_core_verify_protocol_release_release_call
+            storage_v lock_v opts_v h_req_0).val.2) k =
+      translateNextLeaseTokenS storage_v k := by
+  intro k
+  have h_call_post :=
+    (ddb_lock_core_verify_protocol_release_release_call
+        storage_v lock_v opts_v h_req_0).property
+  have h1 := h_call_post.1
+  rw [translateNextLeaseTokenS_iff, translateNextLeaseTokenS_iff]
+  by_cases h_err :
+    verusIsVariant "core!result.Result." "Err"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true
+  · rw [h_err] at h1
+    simp at h1
+    -- h1 is (storage_eq ∧ counter_forall)
+    exact h1.2 (translateLockKey_inv k)
+  · -- Bool not_eq_true ⟹ = false
+    have h_err_false := (Bool.not_eq_true _).mp h_err
+    rw [h_err_false] at h1
+    simp at h1
+    -- h1 is counter_forall (just the forall, no storage_eq)
+    exact h1 (translateLockKey_inv k)
+
+/-- Audit-edge: full `Ok(true)` body of release. When the result is
+    `Ok(true)`, the existence claim plus the delete-on-release
+    case-split holds simultaneously. Bridges F5+F6 conj 2 (delete
+    branch) + conj 3 (non-delete branch) plus the precondition
+    (which gives the existence claim) to the domain branch claim.
+    Audit point: `protocol/release.rs` Ok(true) return path. -/
+axiom release_audit_ok_true_body_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v)
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true)
+    (h_did : verusField
+      (α := VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+      (β := Bool)
+      "core!result.Result." "Ok" "0"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true) :
+    let result := ddb_lock_core_verify_protocol_release_release_call
+      storage_v lock_v opts_v h_req_0
+    let preItems := translateStorageItemsS storage_v
+    let postItems := translateStorageItemsS result.val.2
+    let lock := translateLockItem lock_v
+    let opts := translateReleaseOptions opts_v
+    (∃ sl, preItems lock.stored.key = some sl ∧
+           sl.owner = lock.stored.owner ∧
+           sl.rvn = lock.stored.rvn) ∧
+    (if opts.deleteOnRelease = true then
+      ¬ postItems.dom lock.stored.key
+    else
+      postItems.dom lock.stored.key ∧
+      (∃ sl, postItems lock.stored.key = some sl ∧
+             sl.isReleased = true ∧
+             sl.owner = lock.stored.owner ∧
+             sl.rvn = lock.stored.rvn))
+
+/-- Audit-edge: full `Ok(false)` body of release. When the result is
+    `Ok(false)`, the precondition `bestEffort = true` plus
+    `post.items = pre.items` holds. Bridges F5+F6 conj 4. Audit
+    point: `protocol/release.rs` Ok(false) return path. -/
+axiom release_audit_ok_false_body_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v)
+    (h_ok : verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true)
+    (h_not_did : verusField
+      (α := VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+      (β := Bool)
+      "core!result.Result." "Ok" "0"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = false) :
+    (translateReleaseOptions opts_v).bestEffort = true ∧
+    translateStorageItemsS
+        ((ddb_lock_core_verify_protocol_release_release_call
+            storage_v lock_v opts_v h_req_0).val.2) =
+      translateStorageItemsS storage_v
+
+/-- Audit-edge: top-level items frame for release. -/
+axiom release_audit_items_frame_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v) :
+    ∀ k : LockKey,
+      k ≠ (translateLockItem lock_v).stored.key →
+      (translateStorageItemsS
+        ((ddb_lock_core_verify_protocol_release_release_call
+            storage_v lock_v opts_v h_req_0).val.2)) k =
+      (translateStorageItemsS storage_v) k
+
+/-- Audit-edge: variant exclusivity for release's Result type.
+    `Result<bool, StorageError>` is either Ok or Err. -/
+axiom verusIsVariant_ReleaseResult_not_Ok_is_Err
+    (r : VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+    (h_not_ok : ¬ verusIsVariant "core!result.Result." "Ok" r = true) :
+    verusIsVariant "core!result.Result." "Err" r = true
+
+/-- Audit-edge: when an `Ok` result is held, the inner Bool is
+    either `true` or `false`. Audit point: emit-lean's encoding of
+    `bool` (no third value). -/
+axiom verusBool_em
+    (b : Bool) : b = true ∨ b = false
+
+/-- Packaging theorem: derives `release_contract` over domain
+    values from F5+F6 + translation axioms + 4 audit-edges.
+
+    Trust closure: F5+F6 `release_call` axiom + ~10 translation
+    axioms + 4 release audit-edges + variant exclusivity + Bool
+    excluded middle. **No `generated_release_ensures` and no
+    `release_contract` hand-axiom in the trust closure.** -/
+theorem release_contract_via_F5F6
+    (storage_v : VerusTy "S")
+    (lock_v : VerusTy "ddb_lock_core_verify::storage::LockItem")
+    (opts_v : VerusTy "ddb_lock_core_verify::protocol::release::ReleaseOptions")
+    (h_req_0 : lock_hold_h_req_0_type storage_v lock_v) :
+    let call_struct :=
+      ddb_lock_core_verify_protocol_release_release_call
+        storage_v lock_v opts_v h_req_0
+    let r_v := call_struct.val.1
+    let post_storage_v := call_struct.val.2
+    let pre : RustState :=
+      { items := translateStorageItemsS storage_v
+        usedRvns := fun _ => True  -- release doesn't touch rvn-gen; sentinel
+        currentPrincipal := 0
+        nextLeaseTokenAt := translateNextLeaseTokenS storage_v }
+    let post : RustState :=
+      { items := translateStorageItemsS post_storage_v
+        usedRvns := fun _ => True
+        currentPrincipal := 0
+        nextLeaseTokenAt := translateNextLeaseTokenS post_storage_v }
+    let lock : LockItem := translateLockItem lock_v
+    let opts : ReleaseOptions := translateReleaseOptions opts_v
+    let r : ReleaseResult :=
+      if verusIsVariant "core!result.Result." "Ok" r_v = true then
+        ReleaseResult.ok (verusField
+          (α := VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+          (β := Bool)
+          "core!result.Result." "Ok" "0" r_v)
+      else
+        ReleaseResult.err
+    (match r with
+      | .err => post.items = pre.items
+      | .ok false =>
+          opts.bestEffort = true ∧ post.items = pre.items
+      | .ok true =>
+          (∃ sl, pre.items (lock.stored).key = some sl ∧
+                 sl.owner = (lock.stored).owner ∧
+                 sl.rvn = (lock.stored).rvn) ∧
+          (if opts.deleteOnRelease = true then
+            ¬ post.items.dom (lock.stored).key
+          else
+            post.items.dom (lock.stored).key ∧
+            (∃ sl, post.items (lock.stored).key = some sl ∧
+                   sl.isReleased = true ∧
+                   sl.owner = (lock.stored).owner ∧
+                   sl.rvn = (lock.stored).rvn))) ∧
+    (∀ k, k ≠ (lock.stored).key → post.items k = pre.items k) ∧
+    (∀ k, post.nextLeaseTokenAt k = pre.nextLeaseTokenAt k) := by
+  by_cases h_ok :
+    verusIsVariant "core!result.Result." "Ok"
+      ((ddb_lock_core_verify_protocol_release_release_call
+          storage_v lock_v opts_v h_req_0).val.1) = true
+  · -- Ok branch — case-split on the Ok payload Bool.
+    simp only [h_ok]
+    rcases verusBool_em
+        (verusField
+          (α := VerusTy "core::result::Result<bool, ddb_lock_core_verify::protocol::release::ReleaseError>")
+          (β := Bool)
+          "core!result.Result." "Ok" "0"
+          ((ddb_lock_core_verify_protocol_release_release_call
+              storage_v lock_v opts_v h_req_0).val.1)) with h_did | h_not_did
+    · -- Ok(true) sub-branch
+      simp only [h_did]
+      refine ⟨?_, ?_, ?_⟩
+      · exact release_audit_ok_true_body_via_F5F6
+          storage_v lock_v opts_v h_req_0 h_ok h_did
+      · exact release_audit_items_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+      · exact release_counter_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+    · -- Ok(false) sub-branch
+      simp only [h_not_did]
+      have h_body :=
+        release_audit_ok_false_body_via_F5F6
+          storage_v lock_v opts_v h_req_0 h_ok h_not_did
+      refine ⟨⟨?_, ?_⟩, ?_, ?_⟩
+      · exact h_body.1
+      · -- post.items = pre.items via funext from storage_eq.
+        funext k
+        exact congrFun h_body.2 k
+      · exact release_audit_items_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+      · exact release_counter_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+  · -- Err branch
+    have h_err : verusIsVariant "core!result.Result." "Err"
+        ((ddb_lock_core_verify_protocol_release_release_call
+            storage_v lock_v opts_v h_req_0).val.1) = true :=
+      verusIsVariant_ReleaseResult_not_Ok_is_Err _ h_ok
+    simp only [h_ok]
+    refine ⟨?_, ?_, ?_⟩
+    · -- post.items = pre.items via funext from Err storage_eq theorem.
+      funext k
+      exact congrFun
+        (release_err_storage_eq_via_F5F6 storage_v lock_v opts_v h_req_0 h_err) k
+    · exact release_audit_items_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+    · exact release_counter_frame_via_F5F6 storage_v lock_v opts_v h_req_0
+
 end VerusTranslation
 
 /-! ## Domain-typed contract theorems
