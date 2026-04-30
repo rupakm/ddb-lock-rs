@@ -53,7 +53,7 @@ Along the way we identify three principles that we believe generalise beyond our
 
 ### 1.2 Case-study contribution
 
-As engineering artifact: the proof chain composes a 4-crate Rust workspace (`ddb-lock-core`, `ddb-lock-memory`, `ddb-lock-dynamodb`, `ddb-lock-client`; 48 tests pass, zero verifier deps in production), a sibling Verus verification crate (`ddb-lock-core-verify`; 18 verification conditions discharged, zero sorries), and a Lean 4 refinement package (`lean-bridge`; 0 sorries in the bridge's own files). The top theorem's trusted computing base is 24 axioms: 3 kernel, 2 modeling-choice restrictions, 19 opaque-Rust-type projections. No bridge invariants.
+As engineering artifact: the proof chain composes a 4-crate Rust workspace (`ddb-lock-core`, `ddb-lock-memory`, `ddb-lock-dynamodb`, `ddb-lock-client`; 48 tests pass, zero verifier deps in production), a sibling Verus verification crate (`ddb-lock-core-verify`; 18 verification conditions discharged, zero sorries), and a Lean 4 refinement package (`proofs`; 0 sorries in the bridge's own files). The top theorem's trusted computing base is 24 axioms: 3 kernel, 2 modeling-choice restrictions, 19 opaque-Rust-type projections. No bridge invariants.
 
 The refinement obligation for heartbeat surfaced E1, a real data race in the Rust protocol-layer API: a heartbeat from a stale pre-release handle could resurrect a soft-released lock. We fixed E1 in the Rust code by strengthening the storage compare-and-swap condition to include `is_released=false`. This is the archetypal "bug that the proof finds because it forces you to write the invariant down" story, as previously documented for IronFleet [CITE] and Verdi [CITE].
 
@@ -458,7 +458,7 @@ During the project we introduced `rvn_fresh_matches_nextToken` in a "simplificat
 A single Lean file attempts to derive `False` from the suspect axiom set:
 
 ```lean
--- lean-bridge/DdbLockBridge/SoundnessCheck.lean (abridged)
+-- proofs/DdbLockBridge/SoundnessCheck.lean (abridged)
 example
     {n : Nat} (hn : n ≥ 1)
     (rPre : RustState) (mPre : MsgLeaseState n)
@@ -560,7 +560,7 @@ No cross-layer bridge invariants remain after Principles 1–3 have been applied
 Approximate lines of code by category:
 - `ddb-lock-core`: ~X LOC of Rust (would have been written regardless).
 - `ddb-lock-core-verify`: ~X LOC (Verus annotations + shadow types).
-- `lean-bridge/DdbLockBridge/`: ~X LOC (Lean refinement).
+- `proofs/DdbLockBridge/`: ~X LOC (Lean refinement).
 
 Approximate person-days:
 - Verus annotation + VC discharge: X days.
@@ -634,7 +634,7 @@ cargo build                                    # production; 0 verifier deps
 cargo test --workspace                         # 48 tests
 export PATH="$VERUS_REPO/source/target-verus/release:$PATH"
 cargo verus verify -p ddb-lock-core-verify     # 18 verified, 0 errors
-cd lean-bridge && lake build                   # 0 sorries in DdbLockBridge
+cd proofs && lake build                   # 0 sorries in DdbLockBridge
 lake env lean DdbLockBridge/SoundnessCheck.lean  # expected to fail
 ```
 

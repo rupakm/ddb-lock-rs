@@ -9,12 +9,14 @@ model. Consumes the Verus-verified `ddb-lock-core-verify` crate's contracts
 as axioms in `VerusContracts.lean`, then builds a refinement proof to Leslie.
 
 The `generated/` subdirectory is emit-lean output from the Verus bridge and
-is NOT part of this library target yet (see `lean-bridge/README.md`).
+is NOT part of this library target yet (see `proofs/README.md`).
 Phase 2 scope: `VerusContracts`, `SimRel`, `Refinement`. Sorries allowed
 in proofs only; every definition must type-check.
 -/
 
-require leslie from ".." / ".." / "leslie"
+-- Track leslie's `main` from GitHub. The actual rev is locked in
+-- `lake-manifest.json` and bumped via `lake update leslie`.
+require leslie from git "https://github.com/rupakm/leslie" @ "main"
 
 package «ddbLockBridge» where
   leanOptions := #[

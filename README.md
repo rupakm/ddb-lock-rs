@@ -15,6 +15,13 @@ backend, threaded client with reentrant handles, background heartbeat
 thread, session-monitor callbacks, contention + proptest-based mutual-
 exclusion tests. **Not yet published to crates.io.**
 
+The protocol is also **mechanically verified** end-to-end in Lean 4. The
+top theorem proves that every execution of acquire/heartbeat/release
+linearizes against an abstract single-server lease lock — i.e., writes
+guarded by lock ownership are serialized by fencing token. See
+`docs/end-to-end-proof-status.md` for the chain summary, trust budget,
+and audit findings. To re-run the chain locally, see `scripts/verify.sh`.
+
 ## Crates
 
 | Crate | Purpose |
@@ -74,20 +81,68 @@ For a DynamoDB-backed client, substitute `DynamoDbStorage::new(aws_client, "my-l
 - **DynamoDB table must be lock-client-exclusive.** `update_if` issues `PutItem` with a conditional expression, overwriting the entire row. Sharing the table with non-lock data would drop those attributes on each heartbeat.
 - **Callers supply a tokio runtime handle.** `DynamoDbStorage::new` takes `tokio::runtime::Handle`; the adapter calls `block_on` internally. This avoids forcing a runtime type on callers and lets binaries share one runtime across components. **Do not call `LockStorage` methods from within a task on the same runtime** — nested `block_on` panics. Use `spawn_blocking` from async code.
 
+## Verification
+
+The protocol is mechanically verified end-to-end in Lean 4. The proof
+chain has five layers:
+
+```
+  Rust impl  ─┐
+              │ T1 (informal: structural similarity, code review)
+  Verus mirror (crates/ddb-lock-core-verify)
+              │ T2 (per-function `<fn>_call` axioms via verus -V emit-lean)
+  Generated Lean (proofs/generated/)
+              │ Translation axioms: VerusTy ↔ domain types
+  Domain Lean (proofs/DdbLockBridge/)
+              │ SimRel + per-action refinement obligations
+  Leslie MsgLeaseLock (sibling Lean library, abstract spec)
+```
+
+Top theorem trust closure: **23 axioms** — Lean kernel (3) + one
+principal-mapping (`ownerToFinN`) + 19 opaque-type carrier axioms.
+No protocol hand-axioms; no sorries. See `docs/end-to-end-proof-status.md`
+for the full audit.
+
+### Reproducing the proof
+
+```bash
+./scripts/verify.sh       # full chain: verus + lean + rust tests (~5 min cold)
+( cd proofs && lake build )   # just the Lean chain (~30 sec warm)
+```
+
+### Prerequisites
+
+- **Lean 4** via [elan](https://elan.lean-lang.org/) — `lake` reads
+  `proofs/lean-toolchain` and fetches `v4.27.0` automatically.
+- **Rust 1.75+** (pinned in `Cargo.toml`).
+- **The Verus fork** at https://github.com/rupakm/verus (with the
+  `emit-lean` backend). Install per its README and ensure `cargo verus`
+  is on PATH.
+- Network access on first run (lake clones leslie + mathlib from GitHub).
+
+A `flake.nix` is provided for nix users; it gives a devShell with the
+Rust toolchain and tooling. Verus itself is left to the consumer to
+install (its build pulls a specific Rust nightly that's awkward inside
+nix's sandbox).
+
+### Repo layout
+
+* `crates/ddb-lock-core/` — the protocol (verifiable Rust subset).
+* `crates/ddb-lock-core-verify/` — the Verus mirror crate. Run
+  `cargo verus verify -p ddb-lock-core-verify` to discharge VCs.
+* `crates/ddb-lock-{memory,client,dynamodb}/` — backends and the
+  threaded client wrapper (not in the Verus path).
+* `proofs/` — the Lean refinement chain. `lake build` here runs the
+  full proof check.
+* `proofs/generated/` — emit-lean output from Verus (committed; can be
+  re-emitted via `REEMIT=1 ./scripts/verify.sh`).
+
 ## Future work
 
-- **Higher-level `LockStorage` trait** (`try_acquire`, `heartbeat`) for non-DynamoDB backends (Redis, etcd) — currently the trait is DynamoDB-shaped.
+- **Higher-level `LockStorage` trait** (`try_acquire`, `heartbeat`) for non-DynamoDB backends (Redis, etcd) — currently the trait is DynamoDB-shaped. Note that an async backend would also require revisiting the three non-local gates in Leslie's `MsgLeaseLock` (vacuously satisfied for synchronous-RPC clients but not for genuinely asynchronous ones).
 - **Async `LockClient`** (tokio) — currently the client is sync, matching the Java reference.
-- **Verus port** of `ddb-lock-core::protocol` and **Lean refinement proof** against the Leslie `MsgLeaseLock` model. See `../refinement-bridge-plan-verus.md`.
+- **Closing T1 mechanically** — long-term, run Verus directly on `ddb-lock-core` rather than maintaining the parallel `ddb-lock-core-verify` mirror.
 - **Runtime refinement testing** via the optional `trace` feature — emit `ProtocolEvent`s and compare an execution trace against the Lean model's trace.
-
-## Relationship to Leslie
-
-The protocol functions in `ddb-lock-core::protocol` are named to match the
-actions of the `MsgLeaseLock` model in the Leslie Lean framework (sibling
-repo at `../leslie/`). See the module doc comment on `protocol::*` for the
-mapping. Track B of the implementation plan extends the Leslie model with
-`processHeartbeat` so the bridge can cover heartbeats — not done here yet.
 
 ## License
 

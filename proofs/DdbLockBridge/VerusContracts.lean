@@ -11,7 +11,7 @@ contracts against the function bodies in
 Each axiom cites the source function it restates and the matching
 `ensures` clause lines. Phase 3 (§12 D2 downstream work) may later
 replace these axioms with the `theorem ... := by sorry` stubs in
-`lean-bridge/generated/GeneratedStandalone.lean` once those sorries are
+`proofs/generated/GeneratedStandalone.lean` once those sorries are
 discharged. Until then, these three are trusted.
 
 ### Abstract domain
@@ -91,7 +91,7 @@ axiom LockItem.isExpiredSpec : LockItem → Instant → Prop
 
 The Verus trait method `ghost_items()` returns a `Map<LockKey, StoredLock>`.
 In Lean we use the pointwise-`Option` model that matches `verusMapDom` /
-`verusMapIndex` from `lean-bridge/generated/GeneratedBridge.lean`: the
+`verusMapIndex` from `proofs/generated/GeneratedBridge.lean`: the
 domain predicate is `(m k).isSome`, lookup is `m k` (`some x` ⇒ present).
 -/
 
@@ -181,7 +181,7 @@ small audit-edge inventory.
 
 See `VerusTranslation.lean` for `acquire_contract_via_F5F6`. The
 F7 `_call` axiom mirrors `VerusStandalone.acquire_nonblock` at
-`lean-bridge/generated/GeneratedStandalone.lean:548`.
+`proofs/generated/GeneratedStandalone.lean:548`.
 
 Source mapping (unchanged from the pre-Flavor-A axiom):
 `crates/ddb-lock-core-verify/src/protocol/acquire.rs:89-153` (ensures

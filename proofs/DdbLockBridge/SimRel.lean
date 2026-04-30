@@ -35,7 +35,7 @@ abstract Leslie `MsgLeaseState n` — once per `LockKey`.
    Leslie sub-trace fired by principal `ownerToFin O`. We thread that
    principal identity through `RustState.currentPrincipal`
    (see `VerusContracts.lean`) and use it in the refinement proofs
-   (`lean-bridge/DdbLockBridge/Refinement.lean`).
+   (`proofs/DdbLockBridge/Refinement.lean`).
 
 4. **Holder / token coherence.** The simulation equates the Rust storage
    entry at `k` with the Leslie `lockHolder` + `myToken`:

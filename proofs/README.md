@@ -1,4 +1,4 @@
-# lean-bridge
+# proofs
 
 Lean package containing the refinement proof that ties the
 Verus-verified `ddb-lock-core-verify` crate to Leslie's `MsgLeaseLock`
@@ -24,7 +24,7 @@ abstract model.
 ## Building
 
 ```bash
-cd lean-bridge
+cd proofs
 lake build
 ```
 
@@ -96,10 +96,10 @@ can consume them.
 ```bash
 cd /Users/rupak/Code/tla/ddb-lock-rs
 export PATH="/Users/rupak/Code/tla/verus/source/target-verus/release:$PATH"
-mkdir -p lean-bridge/generated
-cargo verus verify -p ddb-lock-core-verify -- -V emit-lean=$(pwd)/lean-bridge/generated
+mkdir -p proofs/generated
+cargo verus verify -p ddb-lock-core-verify -- -V emit-lean=$(pwd)/proofs/generated
 # Strip the multi-megabyte VIR dump we don't commit:
-rm -f lean-bridge/generated/pre_poly.sst.vir
+rm -f proofs/generated/pre_poly.sst.vir
 ```
 
 The generation is deterministic given the same verify-crate source, so
