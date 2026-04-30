@@ -748,15 +748,61 @@ Detailed write-ups in `findings-for-paper.md`.
      from F5+F6 + LockItem / StoredLock extensionality. Doing so
      shrinks the audit-edge inventory but doesn't change the trust
      shape (the audit point stays the same).
-7. ⏳ **Resolve leslie branch alignment** — pick one: (a) switch main
-   leslie to `feat/paxos-message-passing`, (b) add a leslie worktree
-   on that branch and re-point `lean-bridge/lakefile.lean`'s
-   `require leslie` path at the worktree, or (c) merge
-   `feat/paxos-message-passing` into the branch where ddb-lock-rs
-   should consume it. Required before step 8.
-8. ⏳ **Fill `SimRel.lean` / `Refinement.lean`** against the extended
-   `MsgLeaseLock`. May also include async-mode revisit per
-   `async_leaselock_todo.md` and the `6f2d997` doc commit.
+7. ✅ **Leslie branch alignment resolved** — `feat/paxos-message-
+   passing` (heartbeat extension to `MsgLeaseLock`) was merged into
+   leslie's `main` (commits up to `31a7592`). The bridge's `require
+   leslie from "../../leslie"` now resolves to a tree containing the
+   heartbeat-extended `MsgLeaseLock` directly. No worktree or
+   lakefile edit needed.
+8. ✅ **`SimRel.lean` / `Refinement.lean` against extended
+   `MsgLeaseLock`** — discharged. Audit (post merge of leslie's
+   main):
+   - `lake build` clean across 199 jobs, 0 sorries in
+     `DdbLockBridge`.
+   - `acquire_refines`, `heartbeat_refines`, `release_refines` all
+     discharge against the extended `MsgLeaseLock`. In particular,
+     `heartbeat_refines` constructs the 3-step Leslie sub-trace
+     using `MsgLeaseAction.sendHeartbeatReq` / `.processHeartbeat`
+     / `.recvHeartbeatResp` (the new heartbeat actions Track B
+     added) at lines 491 / 497 / 514 of `Refinement.lean`.
+   - `SimRelV2` extended with `believesLeader_coherence` (Phase 3
+     C) to support the heartbeat refinement under the message-
+     passing model.
+   - Top theorem `ddb_lock_rs_writes_serialized_at` trust closure
+     unchanged: 23 entries (kernel + ownerToFinN + opaque-type
+     carriers).
+
+   **Async-mode revisit (deferred future work).** The three non-
+   local gates in `MsgLeaseLock` (documented in `6f2d997` and in
+   the docstring of `MsgLeaseLock.lean` lines 23-95) are vacuously
+   satisfied for the synchronous-RPC `ddb-lock-rs` target (every
+   `send*Req → process* → recv*Resp` triple collapses to an atomic
+   RPC; no responses linger in any queue). For a future second
+   implementation built on truly asynchronous messaging (etcd- or
+   Redis-backed pub/sub), the gates must be eliminated via
+   Strategy B (transition-level filter on `recvReleaseResp`) plus
+   Strategy C (invariant derivation on `processHeartbeat`).
+   Out of scope for the current `ddb-lock-rs` deliverable.
+
+## All chain steps complete
+
+Items 1–8 (the originally tracked outstanding work) are all
+either done or explicitly deferred. The end-to-end refinement
+chain Rust → Verus → generated Lean → domain Lean → Leslie's
+`MsgLeaseLock` is closed:
+
+* The top theorem `ddb_lock_rs_writes_serialized_at` proves that
+  every `Star RustStep` trace, given a simulating Leslie initial
+  state, has a corresponding Leslie trace whose journal is sorted
+  by `entry_lt` (the safety property: writes are linearizable in
+  journal order).
+* Trust closure: 23 axioms, all structural (kernel + opaque-type
+  carriers + `ownerToFinN` principal mapping).
+* Audit trail: 14 `_via_F5F6` packaging theorems + 8 audit-edges
+  (each with a concrete `crates/ddb-lock-core-verify/src/`
+  audit point) supplant the previously-monolithic
+  `generated_*_ensures` axioms.
+* No sorries, no shortcuts, no vacuous theorems (per audit).
 
 ---
 
