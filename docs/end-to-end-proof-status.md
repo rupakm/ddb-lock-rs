@@ -665,15 +665,34 @@ Detailed write-ups in `findings-for-paper.md`.
    corresponding `generated_*_ensures` hand-axiom or the original
    monolithic `_contract` hand-axioms.
 
+   - **`RustStep` rewire landed** (commit `148ecae`):
+     * The three monolithic Tier-1 trust-edge axioms
+       (`generated_acquire_ensures`,
+       `generated_heartbeat_ensures`,
+       `generated_release_ensures`) are **deleted** from
+       `VerusTranslation.lean`.
+     * The three universal-form domain contract theorems
+       (`acquire_contract`, `heartbeat_contract`,
+       `release_contract`, in the `VerusContracts` namespace
+       block) are also deleted; they were 1-line derivations from
+       the now-deleted axioms and were never used as terms in any
+       proof in this codebase.
+     * Discovered during the rewire: `ddb_lock_rs_writes_serialized_at`'s
+       `#print axioms` already did NOT depend on
+       `generated_*_ensures` or `_contract`. `RustStep`'s
+       `hContract` field is consumed via destructuring in
+       `acquire_refines` / `heartbeat_refines` / `release_refines`,
+       but no `RustStep.acquire` / `.heartbeat` / `.release`
+       constructor is invoked anywhere in this codebase — the
+       inductive's reachability is a meta-claim about Rust
+       traces. So the deletion is housekeeping; the trust-edge
+       reshape proper happened when the `_via_F5F6` packaging
+       theorems supplanted the universal-form contracts as the
+       canonical source.
+     * Comments in `Refinement.lean` and docstrings in
+       `VerusContracts.lean` updated to forward to `_via_F5F6`.
+
    **Remaining for full step 6 deep:**
-   * **`RustStep` rewire** — once `RustStep`'s constructors are
-     pointed at the three packaging theorems instead of the
-     `_contract` hand-axioms / `generated_*_ensures` chain, the
-     three `generated_*_ensures` axioms can be deleted from
-     `VerusTranslation.lean`. The downstream theorems
-     (`SoundnessCheck`, `Refinement`) will then have trust closures
-     that point at F5+F6+F7 + per-projection translation axioms +
-     audit-edges, rather than the three monolithic ensures.
    * **Audit-edge derivations** (lower priority, optional polish):
      several of the heartbeat / release audit-edges (e.g. the
      LeaseExpired body, the Ok(true) body) admit in-Lean derivation
